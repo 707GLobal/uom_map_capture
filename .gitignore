@@ -1,0 +1,23 @@
+# 依赖与构建产物
+node_modules/
+.nuxt/
+.output/
+dist/
+
+# 运行数据（含登录凭据、任务文件、抓取缓存）——绝不提交
+data/
+
+# 归档库：忽略内容，仅保留说明与占位
+archive/*
+!archive/.gitignore
+!archive/.gitkeep
+!archive/README.md
+
+# 本地环境
+.env
+.env.*
+!.env.example
+
+# 系统
+.DS_Store
+Thumbs.db

@@ -1,0 +1,24 @@
+{
+  "name": "uom-map-capture",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "UOM 适飞空域抓取、归档与 Drone Scanner 离线包生成工具",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "uomcap": "./src/cli.ts"
+  },
+  "scripts": {
+    "cli": "node src/cli.ts",
+    "test": "node --test test/*.test.ts",
+    "web": "nuxt dev",
+    "build:web": "nuxt build"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "nuxt": "^4.0.0",
+    "vue": "^3.5.0"
+  }
+}
