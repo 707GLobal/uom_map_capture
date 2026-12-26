@@ -701,7 +701,7 @@ export class JobManager {
       return {
         code: error.code,
         message: `抓取在 root ${error.root.x}/${error.root.y} 失败：${safeErrorMessage(error)}`,
-        retryable: true,
+        retryable: error.retryable,
         stage: 'fetch',
       };
     }

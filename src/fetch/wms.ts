@@ -61,6 +61,8 @@ export interface WmsGroupResult {
   width?: number;
   height?: number;
   errorCode?: string;
+  /** 失败时的真实原因（不含凭据），便于直接定位问题。 */
+  message?: string;
 }
 
 /** 请求一个 root 的 6 组图层并合并为二值 mask */
@@ -81,6 +83,11 @@ export async function fetchSupertileMask(
     const path = buildWmsPath(z, x, y, size, token, codes);
     options.onHttpRequest?.({ groupIndex, layerCount: codes.length });
     let response: Awaited<ReturnType<UomClient['fetchBytes']>> | null = null;
+    let reported = false;
+    const report = (result: WmsGroupResult): void => {
+      reported = true;
+      options.onGroup?.(result);
+    };
     try {
       response = await client.fetchBytes(
         path,
@@ -92,7 +99,18 @@ export async function fetchSupertileMask(
       );
       const contentType = response.contentType;
       if (response.status === 200 && contentType.startsWith('image/png')) {
-        const { width, height, mask } = alphaMaskFromPng(response.bytes);
+        let decoded: ReturnType<typeof alphaMaskFromPng>;
+        try {
+          decoded = alphaMaskFromPng(response.bytes);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new UpstreamError(`WMS 返回的 PNG 无法解码：${reason}`, 'invalid-response', {
+            code: 'WMS_PNG_DECODE_FAILED',
+            status: response.status,
+            retryable: false,
+          });
+        }
+        const { width, height, mask } = decoded;
         if (width !== size || height !== size) {
           throw new UpstreamError(`WMS 返回瓦片尺寸不符：${width}x${height}，期望 ${size}x${size}`, 'invalid-response', {
             code: 'WMS_TILE_SIZE_MISMATCH',
@@ -100,7 +118,7 @@ export async function fetchSupertileMask(
           });
         }
         for (let i = 0; i < mask.length; i += 1) if (mask[i]) merged[i] = 1;
-        options.onGroup?.({
+        report({
           groupIndex,
           layerCount: codes.length,
           outcome: 'ok',
@@ -133,7 +151,7 @@ export async function fetchSupertileMask(
             status: response.status,
             retryable: true,
           });
-      options.onGroup?.({
+      report({
         groupIndex,
         layerCount: codes.length,
         outcome: rejected ? 'unauthorized' : 'failed',
@@ -142,31 +160,37 @@ export async function fetchSupertileMask(
         bytes: response.bytes.byteLength,
         durationMs: Date.now() - startedAt,
         errorCode: failure.code,
+        message: failure.message,
       });
       throw failure;
     } catch (error) {
-      if (!(error instanceof UpstreamError)) {
-        if (options.signal?.aborted) throw error;
-        options.onGroup?.({
-          groupIndex,
-          layerCount: codes.length,
-          outcome: 'failed',
-          httpStatus: response?.status,
-          contentType: response?.contentType,
-          bytes: response?.bytes.byteLength,
-          durationMs: Date.now() - startedAt,
-          errorCode: error instanceof DOMException ? error.name : 'WMS_REQUEST_FAILED',
-        });
-      } else if (!response) {
-        options.onGroup?.({
-          groupIndex,
-          layerCount: codes.length,
-          outcome: error.kind === 'unauthorized' ? 'unauthorized' : 'failed',
-          httpStatus: error.status,
-          bytes: 0,
-          durationMs: Date.now() - startedAt,
-          errorCode: error.code,
-        });
+      if (!reported) {
+        if (error instanceof UpstreamError) {
+          report({
+            groupIndex,
+            layerCount: codes.length,
+            outcome: error.kind === 'unauthorized' ? 'unauthorized' : 'failed',
+            httpStatus: error.status ?? response?.status,
+            contentType: response?.contentType,
+            bytes: response?.bytes.byteLength ?? 0,
+            durationMs: Date.now() - startedAt,
+            errorCode: error.code,
+            message: error.message,
+          });
+        } else {
+          if (options.signal?.aborted) throw error;
+          report({
+            groupIndex,
+            layerCount: codes.length,
+            outcome: 'failed',
+            httpStatus: response?.status,
+            contentType: response?.contentType,
+            bytes: response?.bytes.byteLength ?? 0,
+            durationMs: Date.now() - startedAt,
+            errorCode: error instanceof DOMException ? error.name : 'WMS_REQUEST_FAILED',
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
       throw error;
     }

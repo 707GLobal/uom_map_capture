@@ -51,7 +51,10 @@ npm start
 只有 **`drone-pack` 的 `.zip`** 能给 Drone Scanner 导入。`.uomcap` 是内部工作文件，`.mbtiles` 是通用 GIS 瓦片；两者都不能直接导入当前 App。
 
 1. 在工作台选择 Drone Scanner 离线包并开始任务；默认保存到 `<dataDir>/exports/`，同名不覆盖，自动追加 `-2`、`-3`。
-2. 完成后点“下载 App 包”作为额外副本，或把保存路径中的 zip 传到手机（USB、文件传输、`adb push` 均可）。
+2. 完成后点“下载 App 包”作为额外副本，或把保存路径中的 zip 传到手机。**传输提醒**：部分 Android 文件选择器（实测 Honor MagicOS 的“下载内容”）只显示系统已经建立索引的文件；直接把 zip `adb push` 到 `/sdcard/Download/` 后可能暂时看不到它，这不代表包不能用。优先用手机浏览器、QQ/微信的文件接收或手机文件管理器复制；也可以从文件选择器的“手机存储/本机存储 → Download → 对应目录”进入。如果确实用 adb 传输，可在手机已授权时执行一次媒体扫描再导入：
+   ```powershell
+   adb shell content call --uri content://media --method scan_file --arg "/sdcard/Download/你的离线包.zip"
+   ```
 3. 打开 Drone Scanner：**设置 → 图层设置 → 适飞空域 → 导入**，选择该 zip。
 4. 回到地图，点左上角图层按钮，打开「适飞空域」开关。
 

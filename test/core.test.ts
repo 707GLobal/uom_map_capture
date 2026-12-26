@@ -7,11 +7,13 @@ import { inflateRawSync } from 'node:zlib';
 import {
   tileToLngLatBBox,
   tileToMercBBox,
+  MERCATOR_EXTENT,
   lngLatToTile,
   xyzToTmsY,
   tmsYToXyz,
   tileRangeForBBox,
 } from '../src/core/bbox.ts';
+import { buildWmsPath } from '../src/fetch/wms.ts';
 import {
   gcj02ToWgs84,
   wgs84ToGcj02,
@@ -29,17 +31,51 @@ import { createDemoWorkspace, ringRects } from '../src/core/demo.ts';
 import { openWorkspace, inspectWorkspace } from '../src/core/workspace.ts';
 import { exportDronePack } from '../src/export/drone-pack.ts';
 import { exportMbtiles } from '../src/export/mbtiles.ts';
+import { encodePackedPng } from './helpers/png-fixtures.ts';
 
 test('tile bbox 与 TMS 换算', () => {
   const z0 = tileToLngLatBBox(0, 0, 0);
   assert.equal(z0.minLng, -180);
   assert.equal(z0.maxLng, 180);
   assert.ok(Math.abs(z0.maxLat - 85.0511) < 0.001);
+  const world = tileToMercBBox(0, 0, 0);
+  assert.ok(Math.abs(world.minx + MERCATOR_EXTENT) < 1e-6);
+  assert.ok(Math.abs(world.maxx - MERCATOR_EXTENT) < 1e-6);
+  assert.ok(Math.abs(world.miny + MERCATOR_EXTENT) < 1e-6);
+  assert.ok(Math.abs(world.maxy - MERCATOR_EXTENT) < 1e-6);
   const merc = tileToMercBBox(1, 0, 0);
-  assert.equal(merc.minx, 0);
-  assert.equal(merc.maxx, 512);
+  assert.ok(Math.abs(merc.minx + MERCATOR_EXTENT) < 1e-6);
+  assert.ok(Math.abs(merc.miny) < 1e-6);
+  assert.ok(Math.abs(merc.maxx) < 1e-6);
+  assert.ok(Math.abs(merc.maxy - MERCATOR_EXTENT) < 1e-6);
   assert.equal(xyzToTmsY(2, 0), 3);
   assert.equal(tmsYToXyz(2, 3), 0);
+});
+
+test('EPSG:3857 瓦片 bbox 是米制、y 向北递增、相邻瓦片无缝', () => {
+  const root = tileToMercBBox(9, 417, 209);
+  assert.ok(Math.abs(root.minx - 12601714.231207296) < 0.01);
+  assert.ok(Math.abs(root.miny - 3600489.7803449426) < 0.01);
+  assert.ok(Math.abs(root.maxx - 12679985.748171318) < 0.01);
+  assert.ok(Math.abs(root.maxy - 3678761.297308963) < 0.01);
+  assert.ok(root.maxx > root.minx && root.maxy > root.miny);
+
+  const east = tileToMercBBox(9, 418, 209);
+  const south = tileToMercBBox(9, 417, 210);
+  assert.ok(Math.abs(root.maxx - east.minx) < 1e-6);
+  assert.ok(Math.abs(root.miny - south.maxy) < 1e-6);
+  assert.ok(east.maxx > east.minx && south.maxy > south.miny);
+
+  const url = new URL(`https://uom.invalid${buildWmsPath(9, 417, 209, 1024, 'test-token', ['120000'])}`);
+  assert.equal(url.searchParams.get('srs'), 'EPSG:3857');
+  assert.equal(url.searchParams.get('width'), '1024');
+  const bbox = (url.searchParams.get('bbox') ?? '').split(',').map(Number);
+  assert.equal(bbox.length, 4);
+  for (const value of bbox) {
+    assert.ok(Number.isFinite(value));
+    assert.ok(Math.abs(value) <= MERCATOR_EXTENT + 1e-6, `bbox 超出 EPSG:3857 范围：${value}`);
+  }
+  assert.deepEqual(bbox, [root.minx, root.miny, root.maxx, root.maxy]);
 });
 
 test('经纬度 → 瓦片 → 范围', () => {
@@ -107,6 +143,84 @@ test('PNG 编解码与 alpha mask', () => {
   const mask = alphaMaskFromPng(png);
   assert.equal(mask.mask[0], 1);
   assert.equal(mask.mask[1], 0);
+});
+
+test('PNG 1-bit 调色板空白图（UOM WMS 空图层）可解码为空 mask', () => {
+  const size = 1024;
+  const png = encodePackedPng({
+    width: size,
+    height: size,
+    bitDepth: 1,
+    colorType: 3,
+    palette: [
+      [0, 0, 0],
+      [255, 255, 255],
+    ],
+    alpha: [0, 0],
+    pixels: new Uint8Array(size * size),
+  });
+  const decoded = decodePng(png);
+  assert.equal(decoded.width, size);
+  assert.equal(decoded.height, size);
+  assert.equal(decoded.rgba.some((value) => value !== 0), false, '全透明 PNG 解出的 RGBA 应全为 0');
+  const mask = alphaMaskFromPng(png);
+  assert.equal(mask.mask.some((value) => value !== 0), false, '全透明 PNG 的 mask 应全为 0');
+});
+
+test('PNG 1/2/4-bit 调色板索引解包、tRNS 与全部 5 种行过滤', () => {
+  const cases = [
+    { bitDepth: 1 as const, colorCount: 2, width: 10, height: 3 },
+    { bitDepth: 2 as const, colorCount: 4, width: 5, height: 3 },
+    { bitDepth: 4 as const, colorCount: 16, width: 5, height: 3 },
+  ];
+  for (const { bitDepth, colorCount, width, height } of cases) {
+    const palette = Array.from({ length: colorCount }, (_, i): [number, number, number] => [
+      (i * 17 + 3) % 256,
+      (i * 35 + 7) % 256,
+      (i * 53 + 11) % 256,
+    ]);
+    const alpha = palette.map((_, i) => (i % 3 === 0 ? 0 : (i * 37 + 5) % 256));
+    const pixels = Uint8Array.from({ length: width * height }, (_, i) => (i * 7 + (i >> 2) * 3) % colorCount);
+    for (const filter of [0, 1, 2, 3, 4] as const) {
+      const png = encodePackedPng({ width, height, bitDepth, colorType: 3, palette, alpha, pixels, filter });
+      const decoded = decodePng(png);
+      assert.equal(decoded.width, width);
+      assert.equal(decoded.height, height);
+      for (let i = 0; i < pixels.length; i += 1) {
+        const index = pixels[i];
+        const expected = [...palette[index], alpha[index]];
+        assert.deepEqual(
+          Array.from(decoded.rgba.subarray(i * 4, i * 4 + 4)),
+          expected,
+          `bitDepth=${bitDepth} filter=${filter} pixel=${i}`,
+        );
+      }
+    }
+  }
+  const outOfRange = encodePackedPng({
+    width: 1,
+    height: 1,
+    bitDepth: 2,
+    colorType: 3,
+    palette: [[0, 0, 0]],
+    pixels: Uint8Array.from([2]),
+  });
+  assert.throws(() => decodePng(outOfRange), /palette index 2 out of range/);
+});
+
+test('PNG 1/2/4-bit 灰度采样扩展到 8-bit', () => {
+  for (const bitDepth of [1, 2, 4] as const) {
+    const width = 9;
+    const height = 2;
+    const maxSample = (1 << bitDepth) - 1;
+    const pixels = Uint8Array.from({ length: width * height }, (_, i) => i % (maxSample + 1));
+    const png = encodePackedPng({ width, height, bitDepth, colorType: 0, pixels, filter: 4 });
+    const decoded = decodePng(png);
+    for (let i = 0; i < pixels.length; i += 1) {
+      const expected = Math.round((pixels[i] * 255) / maxSample);
+      assert.deepEqual(Array.from(decoded.rgba.subarray(i * 4, i * 4 + 4)), [expected, expected, expected, 255]);
+    }
+  }
 });
 
 test('ZIP 结构与路径安全', () => {

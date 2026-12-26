@@ -8,6 +8,8 @@
  */
 
 export const MERCATOR_MAX_LAT = 85.0511287798066;
+/** EPSG:3857 世界范围在 x/y 轴上的半幅（米），即 π × 6378137。 */
+export const MERCATOR_EXTENT = Math.PI * 6378137;
 
 export interface MercBBox {
   minx: number;
@@ -31,14 +33,19 @@ export function worldSize(z: number): number {
   return 256 * 2 ** z;
 }
 
-/** 瓦片在 EPSG:3857 米制坐标中的包围盒 */
+/**
+ * 瓦片在 EPSG:3857 米制坐标中的包围盒。
+ * 注意不是像素坐标，也不是经纬度；x 向东递增，y 向北递增。
+ */
 export function tileToMercBBox(z: number, x: number, y: number): MercBBox {
-  const size = worldSize(z);
+  const n = 2 ** z;
+  const toX = (value: number): number => (value / n) * 2 * MERCATOR_EXTENT - MERCATOR_EXTENT;
+  const toY = (value: number): number => MERCATOR_EXTENT - (value / n) * 2 * MERCATOR_EXTENT;
   return {
-    minx: x * size,
-    miny: y * size,
-    maxx: (x + 1) * size,
-    maxy: (y + 1) * size,
+    minx: toX(x),
+    miny: toY(y + 1),
+    maxx: toX(x + 1),
+    maxy: toY(y),
   };
 }
 

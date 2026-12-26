@@ -94,12 +94,20 @@ export class CrawlRootError extends Error {
   readonly code: string;
   readonly root: { x: number; y: number };
   readonly partialProgress: CrawlProgress;
-  constructor(code: string, message: string, root: { x: number; y: number }, progress: CrawlProgress) {
+  readonly retryable: boolean;
+  constructor(
+    code: string,
+    message: string,
+    root: { x: number; y: number },
+    progress: CrawlProgress,
+    retryable = true,
+  ) {
     super(message);
     this.name = 'CrawlRootError';
     this.code = code;
     this.root = root;
     this.partialProgress = progress;
+    this.retryable = retryable;
   }
 }
 
@@ -347,6 +355,7 @@ export async function crawlToWorkspace(options: CrawlOptions): Promise<CrawlResu
               height: result.height,
               result: result.outcome,
               errorCode: result.errorCode ?? null,
+              message: result.message ?? null,
             };
             if (result.outcome === 'ok') options.logger?.info('wms', event, fields);
             else options.logger?.error('wms', event, fields);
@@ -421,6 +430,7 @@ export async function crawlToWorkspace(options: CrawlOptions): Promise<CrawlResu
           throw abortReason(signal, leaseError);
         }
         const code = error instanceof UpstreamError ? error.code : 'FETCH_ROOT_FAILED';
+        const retryable = error instanceof UpstreamError ? error.retryable : true;
         try {
           putRootCheck(db, { rootX: root.x, rootY: root.y }, 'failed', attemptsThisRoot, code);
         } catch {
@@ -436,11 +446,12 @@ export async function crawlToWorkspace(options: CrawlOptions): Promise<CrawlResu
           total: roots.length,
           result: 'failed',
           errorCode: code,
-          retryable: error instanceof UpstreamError ? error.retryable : true,
+          retryable,
+          message: error instanceof Error ? error.message : String(error),
         });
         const message = error instanceof Error ? error.message : String(error);
         emit('fetching', true);
-        throw new CrawlRootError(code, message, root, progress('fetching'));
+        throw new CrawlRootError(code, message, root, progress('fetching'), retryable);
       }
     }
 
@@ -574,13 +585,13 @@ async function fetchWithRetry(args: {
         await args.refreshToken();
         continue;
       }
+      const code = error instanceof UpstreamError ? error.code : 'FETCH_ROOT_FAILED';
+      const retryable = !(error instanceof UpstreamError) || error.retryable;
+      if (!retryable) throw error;
       attempt += 1;
       if (attempt > args.retries) throw error;
       const delay = Math.min(30_000, 1000 * 2 ** (attempt - 1)) + Math.floor(Math.random() * 250);
-      const code = error instanceof UpstreamError ? error.code : 'FETCH_ROOT_FAILED';
-      const retryable = !(error instanceof UpstreamError) || error.retryable;
       args.onRetry({ delayMs: delay, errorCode: code, tokenRefreshed: false, retryable });
-      if (!retryable) throw error;
       await sleep(delay, args.signal);
     }
   }

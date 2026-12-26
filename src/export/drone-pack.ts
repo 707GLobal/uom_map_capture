@@ -23,10 +23,10 @@ import {
 } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppError, safeErrorMessage } from '../core/errors.ts';
-import { encodePng } from '../core/png.ts';
-import { gcj02ToWgs84, wgs84ToGcj02 } from '../core/geo.ts';
+import { wgs84ToGcj02 } from '../core/geo.ts';
 import { tileRangeForBBox, type LngLatBBox } from '../core/bbox.ts';
-import { GridRenderer, TILE_SIZE } from '../render/grid-renderer.ts';
+import { GridRenderer } from '../render/grid-renderer.ts';
+import { StyledTileRenderer, type TileColor } from '../render/styled-tile.ts';
 import { FileZipWriter } from '../core/zip.ts';
 import { workspaceBounds } from './mbtiles.ts';
 import { validateManifest, type PackManifest } from './manifest.ts';
@@ -191,6 +191,7 @@ export function exportDronePack(db: DatabaseSync, outputPath: string, options: D
     const bbox: LngLatBBox = { minLng, minLat, maxLng, maxLat };
     const fill = parseColor(plan.style.fill);
     const stroke = parseColor(plan.style.stroke);
+    const styledTile = new StyledTileRenderer(renderer, fill, stroke);
     const gcjBox = wgsBoxToGcj(bbox);
     writer = new FileZipWriter(partPath);
     let scanned = 0;
@@ -215,7 +216,7 @@ export function exportDronePack(db: DatabaseSync, outputPath: string, options: D
       for (let y = range.minY; y <= range.maxY; y += 1) {
         for (let x = range.minX; x <= range.maxX; x += 1) {
           scanned += 1;
-          const png = renderStyledTile(renderer, z, x, y, fill, stroke);
+          const png = styledTile.render(z, x, y);
           if (png) {
             if (tiles + 2 > PACK_LIMITS.maxWriterEntries) {
               throw new AppError('PACK_TOO_LARGE', '实际瓦片数超过当前 ZIP 写入器上限，请降低最大 zoom', {
@@ -354,76 +355,7 @@ export function exportDronePack(db: DatabaseSync, outputPath: string, options: D
   }
 }
 
-/** 2×2 超采样渲染：先算覆盖率，再填色/描边 */
-function renderStyledTile(
-  renderer: GridRenderer,
-  z: number,
-  x: number,
-  y: number,
-  fill: RGBA,
-  stroke: RGBA,
-): Buffer | null {
-  const SS = 2;
-  const coverage = new Float32Array(TILE_SIZE * TILE_SIZE);
-  let any = false;
-  for (let py = 0; py < TILE_SIZE; py += 1) {
-    for (let px = 0; px < TILE_SIZE; px += 1) {
-      let hits = 0;
-      for (let sy = 0; sy < SS; sy += 1) {
-        for (let sx = 0; sx < SS; sx += 1) {
-          const gx = x * TILE_SIZE + px + (sx + 0.5) / SS;
-          const gy = y * TILE_SIZE + py + (sy + 0.5) / SS;
-          // GCJ 瓦片像素 → GCJ 经纬度 → WGS 经纬度 → 网格判断
-          const n = 2 ** z;
-          const lng = (gx / (n * TILE_SIZE)) * 360 - 180;
-          const latRad = Math.atan(Math.sinh(Math.PI * (1 - (2 * gy) / (n * TILE_SIZE))));
-          const lat = (latRad * 180) / Math.PI;
-          const wgs = gcj02ToWgs84(lng, lat);
-          if (renderer.covers(wgs.lng, wgs.lat)) hits += 1;
-        }
-      }
-      if (hits) {
-        any = true;
-        coverage[py * TILE_SIZE + px] = hits / (SS * SS);
-      }
-    }
-  }
-  if (!any) return null;
-
-  const rgba = new Uint8Array(TILE_SIZE * TILE_SIZE * 4);
-  for (let py = 0; py < TILE_SIZE; py += 1) {
-    for (let px = 0; px < TILE_SIZE; px += 1) {
-      const cov = coverage[py * TILE_SIZE + px];
-      if (!cov) continue;
-      const edge =
-        px === 0 ||
-        py === 0 ||
-        px === TILE_SIZE - 1 ||
-        py === TILE_SIZE - 1 ||
-        coverage[py * TILE_SIZE + px - 1] === 0 ||
-        coverage[py * TILE_SIZE + px + 1] === 0 ||
-        coverage[(py - 1) * TILE_SIZE + px] === 0 ||
-        coverage[(py + 1) * TILE_SIZE + px] === 0;
-      const color = edge || cov < 0.999 ? stroke : fill;
-      const i = (py * TILE_SIZE + px) * 4;
-      rgba[i] = color.r;
-      rgba[i + 1] = color.g;
-      rgba[i + 2] = color.b;
-      // 描边保持不透明，填充按覆盖率与自身 alpha 混合
-      rgba[i + 3] = edge || cov < 0.999 ? color.a : Math.round(color.a * cov);
-    }
-  }
-  return encodePng(TILE_SIZE, TILE_SIZE, rgba);
-}
-
-interface RGBA {
-  r: number;
-  g: number;
-  b: number;
-  a: number;
-}
-
-function parseColor(value: string): RGBA {
+function parseColor(value: string): TileColor {
   if (typeof value !== 'string') throw new AppError('STYLE_INVALID', '颜色必须是十六进制字符串');
   const hex = value.replace('#', '').trim();
   if (!/^([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(hex)) {

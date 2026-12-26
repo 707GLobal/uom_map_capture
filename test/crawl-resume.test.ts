@@ -37,6 +37,19 @@ function twoRootBBox(): LngLatBBox {
   return bbox
 }
 
+function oneRootBBox(): LngLatBBox {
+  const tile = tileToLngLatBBox(9, 417, 209)
+  const bbox = {
+    minLng: tile.minLng + 0.05,
+    maxLng: tile.maxLng - 0.05,
+    minLat: tile.minLat + 0.05,
+    maxLat: tile.maxLat - 0.05,
+  }
+  const range = tileRangeForBBox(bbox, 9)
+  assert.deepEqual(range, { minX: 417, maxX: 417, minY: 209, maxY: 209 })
+  return bbox
+}
+
 test('失败的 root 留检查点；续传只重试未完成 root；再次续传 0 请求', async () => {
   const mock = await startTestUom()
   const dir = mkdtempSync(join(tmpdir(), 'uomcap-resume-'))
@@ -218,6 +231,82 @@ test('WMS 真实 HTTP 请求数、root 重试次数在执行中实时增长', as
     assert.ok(progress.some((value) => value.done === 1 && value.actualHttpRequests === 7))
     assert.equal(progress.at(-1)?.phase, 'done')
     assert.equal(progress.at(-1)?.actualHttpRequests, 13)
+  } finally {
+    await mock.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('前几组返回 UOM 真实的 1-bit 空白 PNG 时不崩溃，后续组有数据则 root 正常完成', async () => {
+  const mock = await startTestUom()
+  const dir = mkdtempSync(join(tmpdir(), 'uomcap-mixed-png-'))
+  try {
+    const client = new UomClient({ base: mock.base, timeoutMs: 5000 })
+    const session = cachedSession()
+    const output = join(dir, 'mixed.uomcap')
+    mock.control.blankWmsGroups = [0, 1, 2, 4, 5]
+    const result = await crawlToWorkspace({
+      client,
+      session,
+      authFile: null,
+      bbox: oneRootBBox(),
+      output,
+      qps: 200,
+      size: 512,
+      retries: 0,
+    })
+    assert.equal(result.total, 1)
+    assert.equal(result.roots, 1)
+    assert.equal(result.rootsEmpty, 0)
+    assert.ok(result.cells > 0)
+    assert.equal(result.requests, 6)
+    assert.equal(result.rootAttempts, 1)
+    assert.equal(mock.counters['/map/airspace/wms'], 6)
+    const summary = inspectWorkspace(output)
+    assert.equal(summary.state, 'completed')
+    assert.equal(summary.rootChecks.hasData, 1)
+    assert.equal(summary.rootChecks.empty, 0)
+    assert.equal(summary.rootChecks.failed, 0)
+  } finally {
+    await mock.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('WMS PNG 解码失败归为不可重试的 WMS_PNG_DECODE_FAILED，不再空耗 root 重试', async () => {
+  const mock = await startTestUom()
+  const dir = mkdtempSync(join(tmpdir(), 'uomcap-invalid-png-'))
+  try {
+    const client = new UomClient({ base: mock.base, timeoutMs: 5000 })
+    const session = cachedSession()
+    const output = join(dir, 'invalid.uomcap')
+    mock.control.invalidPng = true
+    let caught: unknown
+    try {
+      await crawlToWorkspace({
+        client,
+        session,
+        authFile: null,
+        bbox: oneRootBBox(),
+        output,
+        qps: 200,
+        size: 512,
+        retries: 5,
+      })
+    } catch (error) {
+      caught = error
+    }
+    assert.ok(caught instanceof CrawlRootError)
+    assert.equal(caught.code, 'WMS_PNG_DECODE_FAILED')
+    assert.equal(caught.retryable, false)
+    assert.match(caught.message, /WMS 返回的 PNG 无法解码：not a PNG file/)
+    assert.equal(caught.partialProgress.rootAttempts, 1)
+    assert.equal(caught.partialProgress.retries, 0)
+    assert.equal(caught.partialProgress.actualHttpRequests, 1)
+    assert.equal(mock.counters['/map/airspace/wms'], 1)
+    const summary = inspectWorkspace(output)
+    assert.equal(summary.state, 'incomplete')
+    assert.equal(summary.rootChecks.failed, 1)
   } finally {
     await mock.close()
     rmSync(dir, { recursive: true, force: true })

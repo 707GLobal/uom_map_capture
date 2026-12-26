@@ -1,7 +1,8 @@
 /**
  * 最小 PNG 编解码（无第三方依赖，使用 node:zlib）。
- * 支持 8-bit：灰度(0)、RGB(2)、调色板(3)、灰度+Alpha(4)、RGBA(6)；非隔行。
- * UOM WMS 返回 png8（调色板）+ tRNS 透明，必须支持调色板。
+ * 解码支持非隔行 1/2/4/8-bit：灰度(0)、RGB(2)、调色板(3)、灰度+Alpha(4)、RGBA(6)；
+ * 16-bit 与隔行仍不支持。UOM WMS 有数据时返回 png8（8-bit 调色板）+ tRNS 透明，
+ * 空图层返回 1-bit 调色板空白图（tRNS 全 0），两种都必须能解码。
  */
 import { deflateSync, inflateSync } from 'node:zlib';
 
@@ -70,19 +71,35 @@ export function decodePng(input: Uint8Array): DecodedPng {
     }
   }
   if (!width || !height) throw new Error('PNG missing IHDR');
-  if (bitDepth !== 8) throw new Error(`unsupported PNG bit depth ${bitDepth}`);
   if (interlace !== 0) throw new Error('interlaced PNG is not supported');
 
-  const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
-  const bpp = channels; // 8-bit
+  const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : colorType === 6 ? 4 : 0;
+  if (channels === 0) throw new Error(`unsupported PNG color type ${colorType}`);
+  const allowedBitDepths = colorType === 0 ? [1, 2, 4, 8, 16] : colorType === 3 ? [1, 2, 4, 8] : [8, 16];
+  if (!allowedBitDepths.includes(bitDepth)) {
+    throw new Error(`invalid PNG bit depth ${bitDepth} for color type ${colorType}`);
+  }
+  if (bitDepth === 16) throw new Error(`unsupported PNG bit depth ${bitDepth}`);
+  if (colorType === 3 && !palette) throw new Error('palette PNG missing PLTE');
+
+  const bitsPerPixel = channels * bitDepth;
+  // PNG 过滤器的 bpp 是完整像素的字节数；sub-byte 像素按规范向上取整为 1。
+  const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8));
   const raw = inflateSync(Buffer.concat(idat));
-  const stride = width * bpp;
+  const stride = Math.ceil((width * bitsPerPixel) / 8);
+  if (raw.length < height * (1 + stride)) throw new Error('PNG image data is truncated');
   const out = new Uint8Array(height * stride);
   let src = 0;
   for (let y = 0; y < height; y += 1) {
     const filter = raw[src];
     src += 1;
     const rowStart = y * stride;
+    if (filter === 0) {
+      // 我们导出的瓦片全部是 filter 0：整行拷贝，无需逐字节走过滤分支。
+      out.set(raw.subarray(src, src + stride), rowStart);
+      src += stride;
+      continue;
+    }
     for (let i = 0; i < stride; i += 1) {
       const x = raw[src + i];
       const a = i >= bpp ? out[rowStart + i - bpp] : 0;
@@ -118,43 +135,63 @@ export function decodePng(input: Uint8Array): DecodedPng {
     }
     src += stride;
   }
+  // 8-bit RGBA 反过滤后的字节就是最终 RGBA，无需再逐像素复制。
+  if (colorType === 6 && bitDepth === 8) return { width, height, rgba: out };
 
   const rgba = new Uint8Array(width * height * 4);
-  for (let i = 0, p = 0; i < width * height; i += 1, p += bpp) {
-    let r: number;
-    let g: number;
-    let b: number;
-    let a = 255;
-    if (colorType === 6) {
-      r = out[p];
-      g = out[p + 1];
-      b = out[p + 2];
-      a = out[p + 3];
-    } else if (colorType === 2) {
-      r = out[p];
-      g = out[p + 1];
-      b = out[p + 2];
-    } else if (colorType === 0) {
-      r = out[p];
-      g = r;
-      b = r;
-    } else if (colorType === 4) {
-      r = out[p];
-      g = r;
-      b = r;
-      a = out[p + 1];
-    } else {
-      if (!palette) throw new Error('palette PNG missing PLTE');
-      const index = out[p];
-      r = palette[index * 3];
-      g = palette[index * 3 + 1];
-      b = palette[index * 3 + 2];
-      if (trns && index < trns.length) a = trns[index];
+  const sampleMask = (1 << bitDepth) - 1;
+  // 读取同一行内的第 x 个采样值（灰度/调色板均为单通道），高位在左。
+  const readSample = (rowStart: number, x: number): number => {
+    if (bitDepth === 8) return out[rowStart + x];
+    const bitOffset = x * bitDepth;
+    const byte = out[rowStart + (bitOffset >> 3)];
+    return (byte >> (8 - bitDepth - (bitOffset & 7))) & sampleMask;
+  };
+  const paletteSize = palette ? Math.floor(palette.length / 3) : 0;
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * stride;
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      let r: number;
+      let g: number;
+      let b: number;
+      let a = 255;
+      if (colorType === 6) {
+        const p = rowStart + x * 4;
+        r = out[p];
+        g = out[p + 1];
+        b = out[p + 2];
+        a = out[p + 3];
+      } else if (colorType === 2) {
+        const p = rowStart + x * 3;
+        r = out[p];
+        g = out[p + 1];
+        b = out[p + 2];
+      } else if (colorType === 4) {
+        const p = rowStart + x * 2;
+        r = out[p];
+        g = r;
+        b = r;
+        a = out[p + 1];
+      } else if (colorType === 0) {
+        // sub-byte 灰度采样按位深线性扩展到 0..255。
+        r = bitDepth === 8 ? out[rowStart + x] : Math.round((readSample(rowStart, x) * 255) / sampleMask);
+        g = r;
+        b = r;
+      } else {
+        const pal = palette as Uint8Array;
+        const index = readSample(rowStart, x);
+        if (index >= paletteSize) throw new Error(`PNG palette index ${index} out of range`);
+        r = pal[index * 3];
+        g = pal[index * 3 + 1];
+        b = pal[index * 3 + 2];
+        if (trns && index < trns.length) a = trns[index];
+      }
+      rgba[i * 4] = r;
+      rgba[i * 4 + 1] = g;
+      rgba[i * 4 + 2] = b;
+      rgba[i * 4 + 3] = a;
     }
-    rgba[i * 4] = r;
-    rgba[i * 4 + 1] = g;
-    rgba[i * 4 + 2] = b;
-    rgba[i * 4 + 3] = a;
   }
   return { width, height, rgba };
 }

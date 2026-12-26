@@ -7,7 +7,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { listGridRoots } from '../core/workspace.ts';
-import { decodeRootRects, GRID_STEP, LAT_STEP, latToGridY } from '../core/geo.ts';
+import { decodeRootRects, GRID_SIZE, GRID_STEP, LAT_STEP, latToGridY } from '../core/geo.ts';
 import type { GridRect } from '../core/geo.ts';
 import { ROOT_ZOOM } from '../core/vectorize.ts';
 
@@ -19,10 +19,15 @@ interface RootData {
   rootX: number;
   rootY: number;
   rects: GridRect[];
+  /** root 内 512×512 个网格单元的覆盖位图，点查询 O(1) */
+  bits: Uint32Array;
 }
 
+const ROOT_KEY_STRIDE = 1024;
+const ROOT_BITS_WORDS = (ROOT_CELLS * ROOT_CELLS) >>> 5;
+
 export class GridRenderer {
-  private readonly roots = new Map<string, RootData>();
+  private readonly roots = new Map<number, RootData>();
   private readonly maskCache = new Map<string, Uint8Array | null>();
 
   constructor(db: DatabaseSync) {
@@ -33,7 +38,26 @@ export class GridRenderer {
         x1: rect.x1 + row.rootX * ROOT_CELLS,
         y1: rect.y1 + row.rootY * ROOT_CELLS,
       }));
-      this.roots.set(`${row.rootX}/${row.rootY}`, { rootX: row.rootX, rootY: row.rootY, rects });
+      const bits = new Uint32Array(ROOT_BITS_WORDS);
+      const originX = row.rootX * ROOT_CELLS;
+      const originY = row.rootY * ROOT_CELLS;
+      for (const rect of rects) {
+        const lx0 = rect.x0 - originX;
+        const lx1 = rect.x1 - originX;
+        for (let ly = rect.y0 - originY; ly < rect.y1 - originY; ly += 1) {
+          const rowStart = ly * ROOT_CELLS;
+          for (let lx = lx0; lx < lx1; lx += 1) {
+            const index = rowStart + lx;
+            bits[index >>> 5] |= 1 << (index & 31);
+          }
+        }
+      }
+      this.roots.set(row.rootX * ROOT_KEY_STRIDE + row.rootY, {
+        rootX: row.rootX,
+        rootY: row.rootY,
+        rects,
+        bits,
+      });
     }
   }
 
@@ -47,14 +71,19 @@ export class GridRenderer {
 
   /** 点是否被覆盖（WGS-84 线性经纬坐标） */
   covers(lng: number, lat: number): boolean {
-    const gx = Math.floor((lng + 180) / GRID_STEP);
-    const gy = Math.floor((90 - lat) / LAT_STEP);
-    const root = this.roots.get(`${Math.floor(gx / ROOT_CELLS)}/${Math.floor(gy / ROOT_CELLS)}`);
+    return this.coversCell(
+      Math.floor((lng + 180) / GRID_STEP),
+      Math.floor((90 - lat) / LAT_STEP),
+    );
+  }
+
+  /** 点是否被覆盖（已换算成 2^18 等经纬网格坐标，越界返回 false） */
+  coversCell(gx: number, gy: number): boolean {
+    if (gx < 0 || gy < 0 || gx >= GRID_SIZE || gy >= GRID_SIZE) return false;
+    const root = this.roots.get(((gx >>> 9) * ROOT_KEY_STRIDE) + (gy >>> 9));
     if (!root) return false;
-    for (const rect of root.rects) {
-      if (gx >= rect.x0 && gx < rect.x1 && gy >= rect.y0 && gy < rect.y1) return true;
-    }
-    return false;
+    const index = ((gy & 511) * ROOT_CELLS) + (gx & 511);
+    return ((root.bits[index >>> 5] >>> (index & 31)) & 1) === 1;
   }
 
   hasGeometry(z: number, x: number, y: number): boolean {
@@ -65,7 +94,7 @@ export class GridRenderer {
     const ry1 = Math.floor(range.y1 / ROOT_CELLS);
     for (let ry = ry0; ry <= ry1; ry += 1) {
       for (let rx = rx0; rx <= rx1; rx += 1) {
-        if (this.roots.has(`${rx}/${ry}`)) return true;
+        if (this.roots.has(rx * ROOT_KEY_STRIDE + ry)) return true;
       }
     }
     return false;
@@ -139,7 +168,7 @@ export class GridRenderer {
     const ry1 = Math.floor(range.y1 / ROOT_CELLS);
     for (let ry = ry0; ry <= ry1; ry += 1) {
       for (let rx = rx0; rx <= rx1; rx += 1) {
-        const root = this.roots.get(`${rx}/${ry}`);
+        const root = this.roots.get(rx * ROOT_KEY_STRIDE + ry);
         if (root) candidates.push(...root.rects);
       }
     }
