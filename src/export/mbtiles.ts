@@ -3,7 +3,10 @@
  * 只保留标准 metadata / tiles 两张表；瓦片为白色不透明 alpha mask。
  */
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, unlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { AppError } from '../core/errors.ts';
 import { encodePng } from '../core/png.ts';
 import { decodeRootRects, GRID_STEP, LAT_STEP } from '../core/geo.ts';
 import type { GridRect } from '../core/geo.ts';
@@ -42,6 +45,8 @@ export interface ExportMbtilesOptions {
   maxZoom?: number;
   name?: string;
   attribution?: string;
+  overwrite?: boolean;
+  onProgress?: (progress: { scanned: number; tiles: number; maxZoom: number }) => void;
 }
 
 export interface ExportResult {
@@ -61,9 +66,15 @@ export function exportMbtiles(
   if (renderer.empty) throw new Error('workspace has no grid geometry');
   const bounds = workspaceBounds(db);
   if (!bounds) throw new Error('cannot determine bounds');
-
-  if (existsSync(outputPath)) unlinkSync(outputPath);
-  const out = new DatabaseSync(outputPath);
+  if (!Number.isInteger(maxZoom) || maxZoom < 0 || maxZoom > 18) {
+    throw new AppError('ZOOM_INVALID', 'MBTiles maxZoom 必须是 0–18 的整数', { field: 'zooms' });
+  }
+  if (existsSync(outputPath) && !options.overwrite) {
+    throw new AppError('OUTPUT_EXISTS', `目标文件已存在：${outputPath}`, { status: 409, stage: 'exporting' });
+  }
+  mkdirSync(dirname(outputPath), { recursive: true });
+  const partPath = `${outputPath}.${process.pid}.${randomUUID()}.part`;
+  const out = new DatabaseSync(partPath);
   const zoomCounts: Record<number, number> = {};
   let total = 0;
   try {
@@ -108,15 +119,38 @@ export function exportMbtiles(
           insert.run(z, x, xyzToTmsY(z, y), png);
           zoomCounts[z] = (zoomCounts[z] ?? 0) + 1;
           total += 1;
+          options.onProgress?.({ scanned: total, tiles: total, maxZoom });
         }
       }
     }
     out.exec('COMMIT');
     out.exec('VACUUM');
-  } finally {
+  } catch (error) {
     out.close();
+    try {
+      if (existsSync(partPath)) unlinkSync(partPath);
+    } catch {
+      /* ignore */
+    }
+    throw error;
+  } finally {
+    try {
+      out.close();
+    } catch {
+      /* 已在上面的失败路径关闭 */
+    }
   }
-  return { path: outputPath, zoomCounts, totalTiles: total, bytes: 0 };
+  if (existsSync(outputPath) && !options.overwrite) {
+    try {
+      unlinkSync(partPath);
+    } catch {
+      /* ignore */
+    }
+    throw new AppError('OUTPUT_EXISTS', `目标文件已存在：${outputPath}`, { status: 409, stage: 'exporting' });
+  }
+  if (options.overwrite && existsSync(outputPath)) unlinkSync(outputPath);
+  renameSync(partPath, outputPath);
+  return { path: outputPath, zoomCounts, totalTiles: total, bytes: statSync(outputPath).size };
 }
 
 function tileRange(bounds: LngLatBBox, z: number): { minX: number; maxX: number; minY: number; maxY: number } {

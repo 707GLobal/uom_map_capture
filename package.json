@@ -12,13 +12,28 @@
   },
   "scripts": {
     "cli": "node src/cli.ts",
-    "test": "node --test test/*.test.ts",
-    "web": "nuxt dev",
-    "build:web": "nuxt build"
+    "start": "node src/cli.ts web",
+    "dev:server": "node src/cli.ts web --no-open",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build:web": "vite build --config web/vite.config.ts",
+    "test": "node --test --test-isolation=none test/*.test.ts",
+    "test:web": "vitest run --config web/vitest.config.ts",
+    "test:all": "npm test && npm run test:web",
+    "typecheck": "tsc --noEmit",
+    "typecheck:web": "vue-tsc -p web/tsconfig.json --noEmit"
   },
-  "dependencies": {},
+  "dependencies": {
+    "vue": "^3.5.48"
+  },
   "devDependencies": {
-    "nuxt": "^4.0.0",
-    "vue": "^3.5.0"
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.0.0",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "happy-dom": "^21.0.4",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.4"
   }
 }

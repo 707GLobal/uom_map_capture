@@ -1,0 +1,221 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-soft: #f8fafb;
+  --color-ink: #17212b;
+  --color-muted: #637380;
+  --color-line: #dce3e8;
+  --color-line-strong: #c2ced6;
+  --color-brand: #1b6b73;
+  --color-brand-strong: #11545c;
+  --color-brand-soft: #e2f1f0;
+  --color-success: #18794e;
+  --color-success-soft: #e6f5ed;
+  --color-warning: #9a5700;
+  --color-warning-soft: #fff3d8;
+  --color-danger: #b42318;
+  --color-danger-soft: #fdebe9;
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --shadow-card: 0 1px 2px rgb(23 33 43 / 0.04), 0 8px 28px rgb(23 33 43 / 0.035);
+}
+
+@layer base {
+  html {
+    min-width: 320px;
+    min-height: 100%;
+    background: var(--color-canvas);
+  }
+
+  body {
+    min-height: 100vh;
+    margin: 0;
+    overflow-x: hidden;
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  input,
+  select {
+    font: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 3px solid rgb(27 107 115 / 0.32);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: #c9e5e3;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-line bg-surface;
+    box-shadow: var(--shadow-card);
+  }
+
+  .btn {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border px-4 py-2 text-sm font-semibold transition-colors duration-200 disabled:opacity-50;
+  }
+
+  .btn-primary {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border px-4 py-2 text-sm font-semibold transition-colors duration-200 disabled:opacity-50 border-brand bg-brand text-white hover:bg-brand-strong;
+  }
+
+  .btn-secondary {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border px-4 py-2 text-sm font-semibold transition-colors duration-200 disabled:opacity-50 border-line-strong bg-surface text-ink hover:border-brand hover:bg-brand-soft hover:text-brand-strong;
+  }
+
+  .btn-ghost {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border px-4 py-2 text-sm font-semibold transition-colors duration-200 disabled:opacity-50 border-transparent bg-transparent text-muted hover:bg-brand-soft hover:text-brand-strong;
+  }
+
+  .btn-danger {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border px-4 py-2 text-sm font-semibold transition-colors duration-200 disabled:opacity-50 border-danger/30 bg-danger-soft text-danger hover:border-danger/60;
+  }
+
+  .field-label {
+    @apply mb-1.5 block text-sm font-medium text-ink;
+  }
+
+  .field-input {
+    @apply min-h-12 w-full rounded-[10px] border border-line-strong bg-surface px-3.5 text-[15px] text-ink outline-none transition placeholder:text-muted/60 hover:border-muted/60 focus:border-brand focus:ring-3 focus:ring-brand/15 disabled:bg-surface-soft disabled:text-muted;
+  }
+
+  .field-input-error {
+    @apply border-danger focus:border-danger focus:ring-danger/15;
+  }
+
+  .field-hint {
+    @apply mt-1.5 text-xs leading-5 text-muted;
+  }
+
+  .field-error {
+    @apply mt-1.5 flex items-start gap-1 text-xs leading-5 text-danger;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap;
+  }
+
+  .badge-neutral {
+    @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap border-line bg-surface-soft text-muted;
+  }
+
+  .badge-brand {
+    @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap border-brand/20 bg-brand-soft text-brand-strong;
+  }
+
+  .badge-success {
+    @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap border-success/20 bg-success-soft text-success;
+  }
+
+  .badge-warning {
+    @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap border-warning/20 bg-warning-soft text-warning;
+  }
+
+  .badge-danger {
+    @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap border-danger/20 bg-danger-soft text-danger;
+  }
+
+  .section-title {
+    @apply text-base font-semibold tracking-[-0.01em] text-ink;
+  }
+
+  .section-copy {
+    @apply mt-1 text-sm leading-6 text-muted;
+  }
+
+  .link {
+    @apply text-brand-strong underline decoration-brand/35 underline-offset-4 hover:decoration-brand;
+  }
+
+  .mono {
+    font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  }
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.view-enter {
+  animation: view-in 220ms ease both;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spinner {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: spin 750ms linear infinite;
+}
+
+@keyframes soft-pulse {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.loading-bars {
+  background: linear-gradient(90deg, transparent, rgb(27 107 115 / 0.22), transparent);
+  background-size: 200% 100%;
+  animation: loading-slide 1.3s linear infinite;
+}
+
+@keyframes loading-slide {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .loading-bars {
+    background: rgb(27 107 115 / 0.1);
+  }
+}

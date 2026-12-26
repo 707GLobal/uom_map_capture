@@ -19,6 +19,8 @@ import { ensureMapToken } from './fetch/token.ts';
 import { crawlToWorkspace } from './fetch/crawl.ts';
 import { exportDronePack, type DronePackStyle } from './export/drone-pack.ts';
 import { readFileSync } from 'node:fs';
+import { DiagnosticLogger } from './logging/logger.ts';
+import { openBrowser } from './web/open-browser.ts';
 
 const HELP = `uomcap —— UOM 适飞空域工具
 
@@ -42,6 +44,7 @@ drone-pack 选项：
   --zooms min-max                      级别，默认 3-15（原生 3-13 + 烘焙 2 级）
   --name <名称>                        包显示名（App 图层菜单副标题）
   --version <版本>                    默认 yyyy-MM-dd
+  --overwrite                         覆盖已存在导出文件（默认拒绝覆盖）
   --layer suitable                     图层 id（当前只有 suitable）
   --fill #AARRGGBB                     填充色，默认 #7393F4F1
   --stroke #AARRGGBB                   描边色，默认 #FF3FA3B0
@@ -151,6 +154,7 @@ async function main(): Promise<number> {
           const result = exportMbtiles(db, output, {
             maxZoom: Number(flag(args, 'max-zoom') ?? 14),
             name: flag(args, 'name'),
+            overwrite: hasFlag(args, 'overwrite'),
           });
           result.bytes = statSync(output).size;
           console.log(JSON.stringify(result, null, 2));
@@ -173,6 +177,7 @@ async function main(): Promise<number> {
             maxZoom,
             layerId: flag(args, 'layer') ?? 'suitable',
             style,
+            overwrite: hasFlag(args, 'overwrite'),
           });
           console.log(JSON.stringify(result, null, 2));
           return 0;
@@ -204,9 +209,28 @@ async function main(): Promise<number> {
     case 'web': {
       const dataDir = resolve(flag(args, 'data') ?? process.env.UOMCAP_DATA_DIR ?? 'data');
       const port = Number(flag(args, 'port') ?? process.env.UOMCAP_PORT ?? 4173);
-      const server = await startWebServer({ port, dataDir });
+      const shouldOpen =
+        !hasFlag(args, 'no-open') &&
+        process.env.UOMCAP_NO_OPEN !== '1' &&
+        !process.env.UOMCAP_NO_OPEN &&
+        Boolean(process.stdout.isTTY);
+      let server: Awaited<ReturnType<typeof startWebServer>>;
+      try {
+        server = await startWebServer({
+          port,
+          dataDir,
+          ...(shouldOpen ? { openBrowser: (url: string) => openBrowser(url) } : {}),
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+          console.error(`端口 ${port} 已被占用，请改用：node src/cli.ts web --port <其他端口>`);
+          return 1;
+        }
+        throw error;
+      }
       console.log(`UOM 工作台已启动：${server.url}`);
       console.log(`数据目录：${dataDir}`);
+      console.log(shouldOpen ? '已请求系统默认浏览器打开；若未弹出，请手动复制上面的地址。' : '未自动打开浏览器（非交互环境或使用了 --no-open）。');
       console.log('按 Ctrl+C 退出');
       await new Promise<void>((done) => {
         process.once('SIGINT', () => done());
@@ -289,29 +313,54 @@ async function main(): Promise<number> {
       const qps = Number(flag(args, 'qps') ?? (hasFlag(args, 'safe') ? 3 : 30));
       const size = Number(flag(args, 'size') ?? 1024);
       const client = new UomClient();
+      const logger = new DiagnosticLogger({ dataDir });
+      logger.init();
+      const jobId = `cli-fetch-${Date.now()}`;
       let lastPrint = 0;
-      const result = await crawlToWorkspace({
-        client,
-        session,
-        authFile,
-        bbox,
-        output: out,
-        qps,
-        size,
-        retries: Number(flag(args, 'retries') ?? 5),
-        resume: hasFlag(args, 'resume'),
-        name: flag(args, 'name'),
-        onProgress: (progress) => {
-          if (progress.done - lastPrint >= 10 || progress.phase === 'done') {
-            lastPrint = progress.done;
-            console.error(
-              `[fetch] ${progress.done}/${progress.total} roots, ${progress.rootsWithData} 有数据, ${progress.cells} cells`,
-            );
-          }
-        },
-      });
-      console.log(JSON.stringify(result, null, 2));
-      return 0;
+      try {
+        logger.info('cli', 'cli.fetch_started', {
+          jobId,
+          bbox,
+          qps,
+          size,
+          resume: hasFlag(args, 'resume'),
+          output: out,
+        });
+        const result = await crawlToWorkspace({
+          client,
+          session,
+          authFile,
+          bbox,
+          output: out,
+          qps,
+          size,
+          retries: Number(flag(args, 'retries') ?? 5),
+          resume: hasFlag(args, 'resume'),
+          name: flag(args, 'name'),
+          logger,
+          jobId,
+          onProgress: (progress) => {
+            if (progress.done - lastPrint >= 10 || progress.phase === 'done') {
+              lastPrint = progress.done;
+              console.error(
+                `[fetch] ${progress.done}/${progress.total} roots, ${progress.rootsWithData} 有数据, ${progress.cells} cells, ${progress.actualHttpRequests} HTTP, ${progress.retries} retries`,
+              );
+            }
+          },
+        });
+        logger.info('cli', 'cli.fetch_completed', {
+          jobId,
+          result: result.roots > 0 ? 'completed' : 'completed_empty',
+          roots: result.roots,
+          cells: result.cells,
+          requests: result.requests,
+          retries: result.retries,
+        });
+        console.log(JSON.stringify(result, null, 2));
+        return 0;
+      } finally {
+        logger.shutdown();
+      }
     }
 
     case 'selftest': {

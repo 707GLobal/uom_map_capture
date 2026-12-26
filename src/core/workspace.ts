@@ -22,6 +22,17 @@ export interface GridRootRow {
   cellCount: number;
 }
 
+export type RootCheckStatus = 'has_data' | 'empty' | 'failed';
+
+export interface RootCheckRow {
+  rootX: number;
+  rootY: number;
+  status: RootCheckStatus;
+  attempts: number;
+  updatedAt: string;
+  errorCode: string | null;
+}
+
 export interface WorkspaceSummary {
   path: string;
   schemaVersion: number;
@@ -34,6 +45,7 @@ export interface WorkspaceSummary {
   tiles: { zoom: number; count: number }[];
   metadata: Record<string, string>;
   lease: { owner: string; pid: number; hostname: string; expiresAt: number } | null;
+  rootChecks: { hasData: number; empty: number; failed: number; total: number };
 }
 
 export function openWorkspace(path: string, create = false): DatabaseSync {
@@ -85,6 +97,15 @@ export function initializeWorkspace(db: DatabaseSync, publisher: string | null =
       root_y INTEGER NOT NULL,
       rectangles BLOB NOT NULL,
       cell_count INTEGER NOT NULL,
+      PRIMARY KEY(root_x, root_y)
+    );
+    CREATE TABLE IF NOT EXISTS root_checks(
+      root_x INTEGER NOT NULL,
+      root_y INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      error_code TEXT,
       PRIMARY KEY(root_x, root_y)
     );
   `);
@@ -145,6 +166,51 @@ export function listGridRoots(db: DatabaseSync): GridRootRow[] {
   }));
 }
 
+export function putRootCheck(
+  db: DatabaseSync,
+  root: { rootX: number; rootY: number },
+  status: RootCheckStatus,
+  attempts: number,
+  errorCode: string | null = null,
+): void {
+  db.prepare(
+    `INSERT INTO root_checks(root_x, root_y, status, attempts, updated_at, error_code) VALUES(?,?,?,?,?,?)
+     ON CONFLICT(root_x, root_y) DO UPDATE SET status=excluded.status, attempts=excluded.attempts,
+       updated_at=excluded.updated_at, error_code=excluded.error_code`,
+  ).run(root.rootX, root.rootY, status, attempts, new Date().toISOString(), errorCode);
+}
+
+export function listRootChecks(db: DatabaseSync): RootCheckRow[] {
+  if (!tableExists(db, 'root_checks')) return [];
+  const rows = db
+    .prepare('SELECT root_x, root_y, status, attempts, updated_at, error_code FROM root_checks ORDER BY root_y, root_x')
+    .all() as {
+    root_x: number;
+    root_y: number;
+    status: RootCheckStatus;
+    attempts: number;
+    updated_at: string;
+    error_code: string | null;
+  }[];
+  return rows.map((row) => ({
+    rootX: row.root_x,
+    rootY: row.root_y,
+    status: row.status,
+    attempts: row.attempts,
+    updatedAt: row.updated_at,
+    errorCode: row.error_code,
+  }));
+}
+
+/** 旧工作文件只有 grid_roots；把其中的几何视作已经成功检查的 root。 */
+export function seedRootChecksFromLegacyGrid(db: DatabaseSync): void {
+  if (!tableExists(db, 'root_checks')) return;
+  db.prepare(
+    `INSERT OR IGNORE INTO root_checks(root_x, root_y, status, attempts, updated_at, error_code)
+     SELECT root_x, root_y, 'has_data', 1, ?, NULL FROM grid_roots`,
+  ).run(new Date().toISOString());
+}
+
 export function putTile(
   db: DatabaseSync,
   zoom: number,
@@ -202,12 +268,13 @@ export function acquireLease(db: DatabaseSync, owner = `uomcap:${process.pid}`):
 
 export function renewLease(db: DatabaseSync, owner = `uomcap:${process.pid}`): void {
   const now = Date.now();
-  db.prepare('UPDATE uomcap_leases SET heartbeat_at = ?, expires_at = ? WHERE resource = ? AND owner = ?').run(
+  const result = db.prepare('UPDATE uomcap_leases SET heartbeat_at = ?, expires_at = ? WHERE resource = ? AND owner = ?').run(
     now,
     now + LEASE_TTL_MS,
     RESOURCE,
     owner,
   );
+  if (Number(result.changes) === 0) throw new Error('workspace lease lost');
 }
 
 export function releaseLease(db: DatabaseSync, owner = `uomcap:${process.pid}`): void {
@@ -239,6 +306,17 @@ export function inspectWorkspace(path: string): WorkspaceSummary {
     const leaseRow = db
       .prepare('SELECT owner, pid, hostname, expires_at FROM uomcap_leases WHERE resource = ?')
       .get(RESOURCE) as { owner: string; pid: number; hostname: string; expires_at: number } | undefined;
+    const rootChecks = tableExists(db, 'root_checks')
+      ? (db
+          .prepare(
+            `SELECT COALESCE(SUM(CASE WHEN status='has_data' THEN 1 ELSE 0 END),0) has_data,
+                    COALESCE(SUM(CASE WHEN status='empty' THEN 1 ELSE 0 END),0) empty,
+                    COALESCE(SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),0) failed,
+                    COUNT(*) total
+             FROM root_checks`,
+          )
+          .get() as { has_data: number; empty: number; failed: number; total: number })
+      : { has_data: roots.n, empty: 0, failed: 0, total: roots.n };
     return {
       path,
       schemaVersion: task.schema_version,
@@ -253,8 +331,21 @@ export function inspectWorkspace(path: string): WorkspaceSummary {
       lease: leaseRow
         ? { owner: leaseRow.owner, pid: leaseRow.pid, hostname: leaseRow.hostname, expiresAt: leaseRow.expires_at }
         : null,
+      rootChecks: {
+        hasData: rootChecks.has_data,
+        empty: rootChecks.empty,
+        failed: rootChecks.failed,
+        total: rootChecks.total,
+      },
     };
   } finally {
     db.close();
   }
+}
+
+function tableExists(db: DatabaseSync, name: string): boolean {
+  const row = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name) as
+    | { name?: string }
+    | undefined;
+  return Boolean(row?.name);
 }

@@ -5,6 +5,7 @@
 import { tileToMercBBox } from '../core/bbox.ts';
 import { alphaMaskFromPng } from '../core/png.ts';
 import { UomClient, UpstreamError } from './upstream.ts';
+import type { RateLimiter } from './limiter.ts';
 
 export const WMS_PATH = '/map/airspace/wms';
 export const STYLE_NAME = 'QGSFKYFW:shifeikongyu';
@@ -41,6 +42,25 @@ export interface FetchMaskOptions {
   size: number;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** 真正按 HTTP 请求节流的令牌桶；每发一组 WMS 前 acquire。 */
+  limiter?: RateLimiter;
+  /** 每次真正发出 WMS HTTP 请求前回调（重试也会再次回调）。 */
+  onHttpRequest?: (info: { groupIndex: number; layerCount: number }) => void;
+  /** 每组请求的脱敏结果，用于诊断日志，不包含带 token 的 URL。 */
+  onGroup?: (result: WmsGroupResult) => void;
+}
+
+export interface WmsGroupResult {
+  groupIndex: number;
+  layerCount: number;
+  outcome: 'ok' | 'failed' | 'unauthorized';
+  httpStatus?: number;
+  contentType?: string;
+  bytes?: number;
+  durationMs: number;
+  width?: number;
+  height?: number;
+  errorCode?: string;
 }
 
 /** 请求一个 root 的 6 组图层并合并为二值 mask */
@@ -54,38 +74,102 @@ export async function fetchSupertileMask(
 ): Promise<Uint8Array> {
   const size = options.size;
   const merged = new Uint8Array(size * size);
-  for (const codes of LAYER_GROUPS) {
+  for (const [groupIndex, codes] of LAYER_GROUPS.entries()) {
+    const startedAt = Date.now();
+    if (options.limiter) await options.limiter.acquire(options.signal);
+    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const path = buildWmsPath(z, x, y, size, token, codes);
-    const response = await client.fetchBytes(
-      path,
-      {
-        headers: { Accept: 'image/png,image/*;q=0.8,*/*;q=0.5', Referer: `${client.base}/web_pub/spaceIndex` },
-        signal: options.signal,
-      },
-      options.timeoutMs ?? Math.max(15_000, (size / 256) * 5_000),
-    );
-    const contentType = response.contentType;
-    if (response.status === 200 && contentType.startsWith('image/png')) {
-      const { width, height, mask } = alphaMaskFromPng(response.bytes);
-      if (width !== size || height !== size) {
-        throw new UpstreamError(`WMS 返回瓦片尺寸不符：${width}x${height}，期望 ${size}x${size}`, 'invalid-response');
+    options.onHttpRequest?.({ groupIndex, layerCount: codes.length });
+    let response: Awaited<ReturnType<UomClient['fetchBytes']>> | null = null;
+    try {
+      response = await client.fetchBytes(
+        path,
+        {
+          headers: { Accept: 'image/png,image/*;q=0.8,*/*;q=0.5', Referer: `${client.base}/web_pub/spaceIndex` },
+          signal: options.signal,
+        },
+        options.timeoutMs ?? Math.max(15_000, (size / 256) * 5_000),
+      );
+      const contentType = response.contentType;
+      if (response.status === 200 && contentType.startsWith('image/png')) {
+        const { width, height, mask } = alphaMaskFromPng(response.bytes);
+        if (width !== size || height !== size) {
+          throw new UpstreamError(`WMS 返回瓦片尺寸不符：${width}x${height}，期望 ${size}x${size}`, 'invalid-response', {
+            code: 'WMS_TILE_SIZE_MISMATCH',
+            status: response.status,
+          });
+        }
+        for (let i = 0; i < mask.length; i += 1) if (mask[i]) merged[i] = 1;
+        options.onGroup?.({
+          groupIndex,
+          layerCount: codes.length,
+          outcome: 'ok',
+          httpStatus: response.status,
+          contentType,
+          bytes: response.bytes.byteLength,
+          durationMs: Date.now() - startedAt,
+          width,
+          height,
+        });
+        continue;
       }
-      for (let i = 0; i < mask.length; i += 1) if (mask[i]) merged[i] = 1;
-      continue;
-    }
-    // 200 + JSON code=401 也视为 token 失效
-    let rejected = false;
-    if (response.status === 200 && contentType.includes('json')) {
-      try {
-        const parsed = JSON.parse(new TextDecoder().decode(response.bytes)) as { code?: number };
-        rejected = parsed.code === 401;
-      } catch {
-        /* ignore */
+      // 200 + JSON code=401 也视为 token 失效
+      let rejected = false;
+      if (response.status === 200 && contentType.includes('json')) {
+        try {
+          const parsed = JSON.parse(new TextDecoder().decode(response.bytes)) as { code?: number };
+          rejected = parsed.code === 401;
+        } catch {
+          /* ignore */
+        }
       }
+      const failure = rejected
+        ? new UpstreamError('WMS token 已失效', 'unauthorized', {
+            code: 'WMS_TOKEN_EXPIRED',
+            status: response.status,
+          })
+        : new UpstreamError(`WMS 请求失败 status=${response.status} type=${contentType || 'none'}`, 'offline', {
+            code: 'WMS_HTTP_ERROR',
+            status: response.status,
+            retryable: true,
+          });
+      options.onGroup?.({
+        groupIndex,
+        layerCount: codes.length,
+        outcome: rejected ? 'unauthorized' : 'failed',
+        httpStatus: response.status,
+        contentType,
+        bytes: response.bytes.byteLength,
+        durationMs: Date.now() - startedAt,
+        errorCode: failure.code,
+      });
+      throw failure;
+    } catch (error) {
+      if (!(error instanceof UpstreamError)) {
+        if (options.signal?.aborted) throw error;
+        options.onGroup?.({
+          groupIndex,
+          layerCount: codes.length,
+          outcome: 'failed',
+          httpStatus: response?.status,
+          contentType: response?.contentType,
+          bytes: response?.bytes.byteLength,
+          durationMs: Date.now() - startedAt,
+          errorCode: error instanceof DOMException ? error.name : 'WMS_REQUEST_FAILED',
+        });
+      } else if (!response) {
+        options.onGroup?.({
+          groupIndex,
+          layerCount: codes.length,
+          outcome: error.kind === 'unauthorized' ? 'unauthorized' : 'failed',
+          httpStatus: error.status,
+          bytes: 0,
+          durationMs: Date.now() - startedAt,
+          errorCode: error.code,
+        });
+      }
+      throw error;
     }
-    throw rejected
-      ? new UpstreamError('WMS token 已失效', 'unauthorized')
-      : new UpstreamError(`WMS 请求失败 status=${response.status} type=${contentType || 'none'}`, 'offline');
   }
   return merged;
 }

@@ -21,14 +21,14 @@ export class RateLimiter {
 
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((done, fail) => {
-    if (signal?.aborted) return fail(new Error('aborted'));
+    if (signal?.aborted) return fail(new DOMException('Aborted', 'AbortError'));
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
       done();
     }, ms);
     const onAbort = () => {
       clearTimeout(timer);
-      fail(new Error('aborted'));
+      fail(new DOMException('Aborted', 'AbortError'));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
