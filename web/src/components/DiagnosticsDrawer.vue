@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { api, apiText, ApiError } from '../api'
-import { app, notify, refreshLogging } from '../store'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { api, apiText } from '../api'
+import { app, notify } from '../store'
 import type { LogEvent, LogFileInfo, LoggingState } from '../types'
-import { formatBytes, formatDateTime } from '../util'
+import { formatBytes, formatClock, formatDateTime } from '../util'
 import AppIcon from './AppIcon.vue'
+import CollapsePanel from './CollapsePanel.vue'
+import LoggingToggle from './LoggingToggle.vue'
 
 const events = ref<LogEvent[]>([])
 const allEvents = ref<LogEvent[]>([])
@@ -18,6 +20,9 @@ const selectedRawName = ref('')
 const rawText = ref('')
 const rawLoading = ref(false)
 const lastBundle = ref<{ name: string; path: string; bytes: number; events: number; downloadUrl: string } | null>(null)
+const expandedEvents = reactive(new Set<string>())
+const eventsOpen = ref(false)
+let liveTimer: number | null = null
 
 const jobOptions = computed(() => {
   const map = new Map<string, string>()
@@ -40,12 +45,48 @@ const levelClass: Record<string, string> = {
 watch(
   () => app.diagnosticsOpen,
   (open) => {
-    if (open) void initialize()
+    stopLiveRefresh()
+    if (open) {
+      void initialize()
+      liveTimer = window.setInterval(() => void liveRefresh(), 2000)
+    }
   },
 )
 
+watch(
+  () => app.logging?.files,
+  (next) => {
+    if (Array.isArray(next)) files.value = next
+  },
+)
+
+watch(
+  () => app.logging?.enabled,
+  (enabled, previous) => {
+    if (app.diagnosticsOpen && enabled && !previous) void refreshAll()
+  },
+)
+
+onBeforeUnmount(stopLiveRefresh)
+
+function stopLiveRefresh(): void {
+  if (liveTimer !== null) window.clearInterval(liveTimer)
+  liveTimer = null
+}
+
+async function liveRefresh(): Promise<void> {
+  if (!app.diagnosticsOpen || !app.logging?.enabled || loading.value || busyAction.value === 'clear') return
+  const tasks = [reloadLogging()]
+  if (eventsOpen.value) tasks.push(loadEvents())
+  await Promise.all(tasks)
+}
+
 watch([identity, level], () => {
   if (app.diagnosticsOpen) void loadEvents()
+})
+
+watch(eventsOpen, (open) => {
+  if (open && app.diagnosticsOpen) void loadEvents()
 })
 
 async function initialize(): Promise<void> {
@@ -119,7 +160,7 @@ async function copyDiagnostics(): Promise<void> {
       return
     }
     await navigator.clipboard.writeText(data.text)
-    notify(`已复制 ${data.events.length} 条脱敏诊断事件（家目录已替换）`, 'success')
+    notify(`已复制 ${data.events.length} 条诊断事件`, 'success')
   } catch (error) {
     notify(error instanceof Error ? error.message : '复制诊断信息失败', 'error')
   } finally {
@@ -191,7 +232,7 @@ async function clearLogs(): Promise<void> {
     await reloadLogging()
     await loadAllEvents()
     await loadEvents()
-    notify(`已清理 ${result.removed} 个日志文件${app.logging?.enabled ? '；后续事件会写入新的日志文件' : ''}`, 'success')
+    notify(`已清理 ${result.removed} 个日志文件`, 'success')
   } catch (error) {
     notify(error instanceof Error ? error.message : '清理日志失败', 'error')
   } finally {
@@ -208,17 +249,26 @@ function shortId(value: string | null): string {
   if (!value) return '—'
   return value.length > 12 ? `${value.slice(0, 8)}…` : value
 }
+
+function eventKey(event: LogEvent, index: number): string {
+  return `${event.ts}-${index}-${event.event}`
+}
+
+function toggleEvent(event: LogEvent, index: number): void {
+  const key = eventKey(event, index)
+  if (expandedEvents.has(key)) expandedEvents.delete(key)
+  else expandedEvents.add(key)
+}
 </script>
 
 <template>
   <Teleport to="body">
-    <div v-if="app.diagnosticsOpen" class="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-labelledby="diagnostics-title">
-      <button type="button" class="absolute inset-0 bg-ink/25 backdrop-blur-[2px]" aria-label="关闭日志与诊断" @click="app.diagnosticsOpen = false" />
-      <aside class="view-enter relative flex h-full w-full max-w-[720px] flex-col border-l border-line bg-surface shadow-2xl">
+    <div v-if="app.diagnosticsOpen" class="fixed inset-0 z-50 flex justify-start" role="dialog" aria-modal="true" aria-labelledby="diagnostics-title">
+      <button type="button" class="drawer-backdrop absolute inset-0 bg-ink/25 backdrop-blur-[2px]" aria-label="关闭日志与诊断" @click="app.diagnosticsOpen = false" />
+      <aside class="drawer-panel relative flex h-full w-full max-w-[720px] flex-col border-r border-line bg-surface shadow-2xl">
         <header class="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div>
             <h2 id="diagnostics-title" class="text-base font-semibold text-ink">日志与诊断</h2>
-            <p class="mt-0.5 text-xs leading-5 text-muted">默认关闭；只有在本机显式开启后才记录。日志绝不上传、不进入 App 离线包。</p>
           </div>
           <button type="button" class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-surface-soft hover:text-ink" aria-label="关闭" @click="app.diagnosticsOpen = false">
             <AppIcon name="x" :size="19" />
@@ -226,27 +276,59 @@ function shortId(value: string | null): string {
         </header>
 
         <div class="border-b border-line bg-surface-soft px-5 py-3.5">
-          <div class="flex flex-wrap items-center gap-2 text-xs">
-            <span :class="app.logging?.enabled ? 'badge-success' : 'badge-neutral'">{{ app.logging?.enabled ? '已记录' : '已关闭' }}</span>
-            <span class="text-muted">当前占用 <strong class="font-semibold text-ink">{{ formatBytes(app.logging?.totalBytes) }}</strong></span>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <LoggingToggle />
+            <div class="min-w-0 flex-1">
+              <div v-if="app.logging?.enabled" class="text-xs font-medium text-ink">
+                记录中<span v-if="app.logging?.updatedAt"> · 开始于 {{ formatClock(app.logging.updatedAt) }}</span>
+              </div>
+              <div v-else class="text-xs text-muted">未记录 · 开启后开始写入，关闭即停止</div>
+              <div v-if="app.logging?.enabled && app.logging?.currentFile" class="mono mt-0.5 truncate text-[11px] text-muted" :title="app.logging.currentFile">{{ app.logging.currentFile }}</div>
+            </div>
+          </div>
+          <div class="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+            <span>已用 <strong class="font-semibold text-ink">{{ formatBytes(app.logging?.totalBytes) }}</strong></span>
             <span aria-hidden="true" class="text-line-strong">·</span>
-            <span class="text-muted">单文件上限 {{ rotationLabel }}</span>
+            <span>单文件上限 {{ rotationLabel }}</span>
             <span aria-hidden="true" class="text-line-strong">·</span>
-            <span class="text-muted">保留 {{ retentionLabel }}</span>
+            <span>保留 {{ retentionLabel }}</span>
             <span v-if="activeFiles" class="badge-brand !py-0.5">{{ activeFiles }} 个写入中</span>
           </div>
           <div v-if="app.logging?.message" class="mt-2 rounded-lg border border-danger/20 bg-danger-soft px-2.5 py-2 text-xs text-danger" role="alert">{{ app.logging.message }}</div>
-          <div class="mt-2 flex flex-wrap items-center gap-2.5">
-            <p class="min-w-[220px] flex-1 text-[11px] leading-5 text-muted">仅保存在本机，可能含范围与路径信息。导出/复制前会脱敏家目录；手机号、验证码、token、Cookie 永不记录。</p>
-            <span class="flex items-center gap-1.5 text-[11px] text-muted"><AppIcon name="folder" :size="14" /><span class="mono max-w-[260px] break-all">{{ app.logging?.logDir }}</span></span>
-          </div>
+          <div class="mt-2 flex items-center gap-1.5 text-[11px] text-muted"><AppIcon name="folder" :size="14" /><span class="mono min-w-0 break-all">{{ app.logging?.logDir }}</span></div>
         </div>
 
         <div class="flex-1 overflow-y-auto">
           <section class="border-b border-line px-5 py-4">
-            <div class="flex flex-wrap items-end gap-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="section-title">诊断与分享</h3>
+              <span class="text-[11px] text-muted">脱敏副本，用于反馈问题</span>
+            </div>
+            <div class="mt-2.5 flex flex-wrap gap-2">
+              <button type="button" class="btn-secondary !min-h-9 !px-3 !py-1.5 !text-xs" :disabled="busyAction === 'copy'" @click="copyDiagnostics">
+                <span v-if="busyAction === 'copy'" class="spinner" aria-hidden="true" /><AppIcon v-else name="copy" :size="14" />复制脱敏日志
+              </button>
+              <button type="button" class="btn-secondary !min-h-9 !px-3 !py-1.5 !text-xs" :disabled="busyAction === 'export'" @click="exportBundle">
+                <span v-if="busyAction === 'export'" class="spinner" aria-hidden="true" /><AppIcon v-else name="download" :size="14" />导出诊断包
+              </button>
+            </div>
+            <div v-if="lastBundle" class="mt-2.5 rounded-lg border border-success/20 bg-success-soft px-2.5 py-2 text-[11px] leading-5 text-success">
+              最近诊断包：<span class="font-semibold">{{ lastBundle.name }}</span>（{{ lastBundle.events }} 条事件，{{ formatBytes(lastBundle.bytes) }}）<span class="mono ml-1 break-all opacity-80">{{ lastBundle.path }}</span>
+            </div>
+          </section>
+
+          <section class="px-5 py-4">
+            <button type="button" class="flex w-full items-center justify-between gap-2 text-left" :aria-expanded="eventsOpen" aria-controls="diagnostics-events" @click="eventsOpen = !eventsOpen">
+              <h3 class="section-title">事件</h3>
+              <span class="ml-auto text-[11px] text-muted">{{ events.length }} 条</span>
+              <AppIcon name="chevronDown" :size="15" class="text-muted transition-transform duration-200" :class="{ 'rotate-180': eventsOpen }" />
+            </button>
+            <CollapsePanel id="diagnostics-events" :open="eventsOpen">
+              <div class="pt-3">
+                <p class="mb-3 text-[11px] text-muted">直接读取原始日志{{ app.logging?.enabled ? '，每 2 秒自动刷新' : '' }}</p>
+                <div class="flex flex-wrap items-end gap-2.5">
               <label class="min-w-[190px] flex-1">
-                <span class="field-label !text-xs">时间线筛选</span>
+                <span class="field-label !text-xs">筛选</span>
                 <select v-model="identity" class="field-input !min-h-10 !text-xs">
                   <option value="all">全部登录尝试与抓取任务</option>
                   <option v-for="[id, name] in jobOptions" :key="id" :value="`job:${id}`">任务 · {{ name }} · {{ shortId(id) }}</option>
@@ -254,7 +336,7 @@ function shortId(value: string | null): string {
                 </select>
               </label>
               <label class="w-[138px]">
-                <span class="field-label !text-xs">错误级别</span>
+                <span class="field-label !text-xs">级别</span>
                 <select v-model="level" class="field-input !min-h-10 !text-xs">
                   <option value="ALL">全部级别</option>
                   <option value="ERROR">仅 ERROR</option>
@@ -266,32 +348,11 @@ function shortId(value: string | null): string {
               <button type="button" class="btn-secondary !min-h-10 !px-3 !py-2 !text-xs" :disabled="loading" @click="refreshAll">
                 <span v-if="loading" class="spinner" aria-hidden="true" /><AppIcon v-else name="refresh" :size="15" />刷新
               </button>
-            </div>
-            <div class="mt-3 flex flex-wrap gap-2">
-              <button type="button" class="btn-secondary !min-h-9 !px-3 !py-1.5 !text-xs" :disabled="busyAction === 'copy'" @click="copyDiagnostics">
-                <span v-if="busyAction === 'copy'" class="spinner" aria-hidden="true" /><AppIcon v-else name="copy" :size="14" />复制脱敏诊断信息
-              </button>
-              <button type="button" class="btn-secondary !min-h-9 !px-3 !py-1.5 !text-xs" :disabled="busyAction === 'export'" @click="exportBundle">
-                <span v-if="busyAction === 'export'" class="spinner" aria-hidden="true" /><AppIcon v-else name="download" :size="14" />导出诊断包
-              </button>
-              <button type="button" class="btn-secondary !min-h-9 !px-3 !py-1.5 !text-xs" @click="revealLogs">
-                <AppIcon name="folder" :size="14" />打开日志目录
-              </button>
-            </div>
-            <div v-if="lastBundle" class="mt-2.5 rounded-lg border border-success/20 bg-success-soft px-2.5 py-2 text-[11px] leading-5 text-success">
-              最近诊断包：<span class="font-semibold">{{ lastBundle.name }}</span>（{{ lastBundle.events }} 条事件，{{ formatBytes(lastBundle.bytes) }}）<span class="mono ml-1 break-all opacity-80">{{ lastBundle.path }}</span>
-            </div>
-          </section>
-
-          <section class="px-5 py-4">
-            <div class="mb-3 flex items-center justify-between gap-2">
-              <h3 class="section-title">事件时间线</h3>
-              <span class="text-[11px] text-muted">{{ events.length }} 条 · 每次阶段切换、失败与 root/WMS 重试都有结构化事件</span>
-            </div>
-            <div v-if="!events.length" class="rounded-xl border border-dashed border-line bg-surface-soft px-4 py-8 text-center text-xs leading-6 text-muted">
-              {{ app.logging?.enabled ? '当前筛选下还没有事件。' : '日志开关已关闭，没有新增事件。此前已保存的日志仍可查看；需要记录完整流程时，请先打开“记录诊断日志”。' }}
-            </div>
-            <div v-else class="space-y-2">
+                </div>
+                <div v-if="!events.length" class="mt-3 rounded-xl border border-dashed border-line bg-surface-soft px-4 py-8 text-center text-xs leading-6 text-muted">
+              {{ app.logging?.enabled ? '暂无事件' : '日志已关闭，暂无新增事件' }}
+                </div>
+                <div v-else class="mt-3 space-y-2">
               <article v-for="(event, index) in [...events].reverse()" :key="`${event.ts}-${index}`" class="rounded-xl border border-line bg-surface">
                 <div class="flex items-start gap-2.5 px-3 py-2.5">
                   <span :class="levelClass[event.level] ?? 'badge-neutral'" class="mt-0.5 !min-w-[48px] justify-center !px-1.5 !py-0.5 !text-[10px]">{{ event.level }}</span>
@@ -307,29 +368,38 @@ function shortId(value: string | null): string {
                       <span v-if="event.flowId">flowId {{ shortId(event.flowId) }}</span>
                       <span>runId {{ shortId(event.runId) }}</span>
                     </div>
-                    <details class="mt-1.5">
-                      <summary class="cursor-pointer text-[11px] font-medium text-brand-strong hover:underline">查看脱敏上下文</summary>
-                      <pre class="mono mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-soft p-2.5 text-[10px] leading-4 text-muted">{{ eventDetail(event) }}</pre>
-                    </details>
+                    <div class="mt-1.5">
+                      <button type="button" class="flex items-center gap-1 text-[11px] font-medium text-brand-strong" :aria-expanded="expandedEvents.has(eventKey(event, index))" @click="toggleEvent(event, index)">
+                        详情
+                        <AppIcon name="chevronDown" :size="13" class="transition-transform duration-200" :class="{ 'rotate-180': expandedEvents.has(eventKey(event, index)) }" />
+                      </button>
+                      <CollapsePanel :open="expandedEvents.has(eventKey(event, index))">
+                        <pre class="mono mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-soft p-2.5 text-[10px] leading-4 text-muted">{{ eventDetail(event) }}</pre>
+                      </CollapsePanel>
+                    </div>
                   </div>
                 </div>
               </article>
-            </div>
+                </div>
+              </div>
+            </CollapsePanel>
           </section>
 
           <section class="border-t border-line px-5 py-4">
             <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 class="section-title">本机原始日志文件</h3>
-                <p class="mt-0.5 text-[11px] text-muted">仅本机查看；对外复制/导出请用上面的脱敏诊断信息。</p>
+              <h3 class="section-title">原始日志文件</h3>
+              <div class="flex items-center gap-1">
+                <button type="button" class="btn-ghost !min-h-9 !px-2.5 !py-1.5 !text-xs" @click="revealLogs">
+                  <AppIcon name="folder" :size="14" />打开日志目录
+                </button>
+                <button v-if="!confirmClear" type="button" class="btn-ghost !min-h-9 !px-2.5 !py-1.5 !text-xs !text-danger" :disabled="!files.length || busyAction === 'clear'" @click="confirmClear = true">
+                  <AppIcon name="trash" :size="14" />清理日志…
+                </button>
               </div>
-              <button v-if="!confirmClear" type="button" class="btn-ghost !min-h-9 !px-2.5 !py-1.5 !text-xs !text-danger" :disabled="!files.length || busyAction === 'clear'" @click="confirmClear = true">
-                <AppIcon name="trash" :size="14" />清理日志…
-              </button>
             </div>
             <div v-if="confirmClear" class="mb-3 rounded-xl border border-danger/25 bg-danger-soft px-3.5 py-3 text-xs leading-5 text-danger" role="alertdialog" aria-label="确认清理日志">
               <div class="font-semibold">确认清理全部 {{ files.length }} 个日志文件？</div>
-              <p class="mt-1 opacity-85">现有日志不可恢复。关闭开关不会删除日志；清理是单独操作。若正在记录，会先轮转并关闭旧文件，再创建新的日志文件，不会继续写入已删除的 inode。</p>
+              <p class="mt-1 opacity-85">清理后不可恢复；正在写入的日志会先轮转。</p>
               <div class="mt-2.5 flex gap-2">
                 <button type="button" class="btn-danger !min-h-9 !px-3 !py-1.5 !text-xs" :disabled="busyAction === 'clear'" @click="clearLogs">
                   <span v-if="busyAction === 'clear'" class="spinner" aria-hidden="true" />确认清理
@@ -337,7 +407,7 @@ function shortId(value: string | null): string {
                 <button type="button" class="btn-secondary !min-h-9 !px-3 !py-1.5 !text-xs" @click="confirmClear = false">取消</button>
               </div>
             </div>
-            <div v-if="!files.length" class="rounded-xl border border-dashed border-line px-4 py-5 text-center text-xs text-muted">还没有日志文件。</div>
+            <div v-if="!files.length" class="rounded-xl border border-dashed border-line px-4 py-5 text-center text-xs text-muted">暂无日志文件</div>
             <div v-else class="divide-y divide-line overflow-hidden rounded-xl border border-line">
               <button
                 v-for="file in files"
@@ -376,3 +446,20 @@ function shortId(value: string | null): string {
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.drawer-backdrop {
+  animation: diagnostics-fade 180ms ease both;
+}
+.drawer-panel {
+  animation: diagnostics-slide-left 220ms cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+@keyframes diagnostics-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes diagnostics-slide-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+</style>

@@ -58,11 +58,11 @@ function state(n: 1 | 2 | 3 | 4): 'current' | 'done' | 'todo' {
 
 <template>
   <nav aria-label="抓取与导出阶段" class="rounded-2xl border border-line bg-surface p-1.5 shadow-sm">
-    <ol class="grid grid-cols-4 gap-1">
+    <ol class="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
       <li v-for="step in steps" :key="step.n" class="min-w-0">
         <button
           type="button"
-          class="group flex min-h-[60px] w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition sm:px-3.5"
+          class="group flex min-h-[56px] w-full items-center gap-2 rounded-xl px-2 py-2 text-left transition sm:min-h-[60px] sm:gap-3 sm:px-3.5"
           :class="{
             'bg-brand text-white shadow-sm': state(step.n) === 'current',
             'hover:bg-brand-soft': state(step.n) === 'done',
@@ -90,8 +90,8 @@ function state(n: 1 | 2 | 3 | 4): 'current' | 'done' | 'todo' {
               <span class="hidden sm:inline">{{ step.title }}</span>
             </span>
             <span
+              v-if="state(step.n) !== 'current'"
               class="mt-0.5 hidden truncate text-[11px] sm:block"
-              :class="state(step.n) === 'current' ? 'text-white/75' : 'text-muted'"
             >{{ summary(step.n) }}</span>
           </span>
         </button>

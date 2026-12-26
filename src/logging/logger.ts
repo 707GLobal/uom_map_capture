@@ -77,6 +77,7 @@ export class DiagnosticLogger {
   private readonly onFailure?: (message: string) => void;
   private enabled = false;
   private loaded = false;
+  private enabledAt: string | null = null;
   private rotations = 0;
   private retentionDays = DEFAULT_RETENTION_DAYS;
   private rotationBytes = DEFAULT_ROTATION_BYTES;
@@ -123,6 +124,7 @@ export class DiagnosticLogger {
     try {
       const state = JSON.parse(readFileSync(this.stateFile, 'utf8')) as Partial<LoggingState>;
       this.enabled = state.enabled === true;
+      this.enabledAt = this.enabled && typeof state.updatedAt === 'string' ? state.updatedAt : null;
       if (Number.isFinite(state.rotationBytes) && Number(state.rotationBytes) > 256 * 1024) {
         this.rotationBytes = Number(state.rotationBytes);
       }
@@ -166,6 +168,8 @@ export class DiagnosticLogger {
     retentionDays: number;
     recordCount: number;
     totalBytes: number;
+    updatedAt: string | null;
+    currentFile: string | null;
   } {
     this.refreshStateIfNeeded();
     const files = this.listFiles();
@@ -178,6 +182,8 @@ export class DiagnosticLogger {
       retentionDays: this.retentionDays,
       recordCount: files.length,
       totalBytes: files.reduce((sum, file) => sum + file.bytes, 0),
+      updatedAt: this.enabled ? this.enabledAt : null,
+      currentFile: this.currentFile ? basename(this.currentFile) : null,
     };
   }
 
@@ -190,6 +196,7 @@ export class DiagnosticLogger {
     }
     if (enabled) {
       this.writeState(true);
+      this.enabledAt = new Date(this.now()).toISOString();
       this.enabled = true;
       this.failureReported = false;
       this.ensureOpen();
@@ -197,6 +204,7 @@ export class DiagnosticLogger {
     } else {
       this.log('INFO', 'logging', 'logging.disabled', { result: 'ok' });
       this.enabled = false;
+      this.enabledAt = null;
       this.closeFile();
       this.writeState(false);
     }

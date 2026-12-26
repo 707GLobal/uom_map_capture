@@ -10,10 +10,12 @@ import { inspectWorkspace } from '../core/workspace.ts';
 import type { DestinationRegistry } from './destinations.ts';
 
 export const MIN_BBOX_AREA_DEG2 = 0.000001;
-export const MAX_Z9_ROOTS = 1024;
+export const MAX_Z9_ROOTS = 4096;
 export const WMS_GROUPS_PER_ROOT = 6;
 export const MAX_EXPECTED_WMS_REQUESTS = MAX_Z9_ROOTS * WMS_GROUPS_PER_ROOT;
 export const MAX_QPS = 30;
+/** 与前端框选保持一致：只处理中国境内的 UOM 数据。 */
+export const CHINA_BOUNDS = { minLng: 73, minLat: 18, maxLng: 135.5, maxLat: 54.5 } as const;
 
 export type JobStatus =
   | 'queued'
@@ -164,6 +166,14 @@ export function validateBBox(input: LngLatBBox): LngLatBBox {
   if (minLng >= maxLng || minLat >= maxLat) {
     throw new AppError('BBOX_INVALID', '范围的最小经/纬度必须小于最大值', { field: 'bbox' });
   }
+  if (
+    minLng < CHINA_BOUNDS.minLng ||
+    maxLng > CHINA_BOUNDS.maxLng ||
+    minLat < CHINA_BOUNDS.minLat ||
+    maxLat > CHINA_BOUNDS.maxLat
+  ) {
+    throw new AppError('BBOX_OUTSIDE_CHINA', '仅支持中国境内范围', { field: 'bbox' });
+  }
   const area = (maxLng - minLng) * (maxLat - minLat);
   if (area < MIN_BBOX_AREA_DEG2) {
     throw new AppError('BBOX_TOO_SMALL', '框选范围太小，请拖大一些或提高经纬度精度', { field: 'bbox' });
@@ -304,7 +314,7 @@ export function normalizeOutputSpec(raw: unknown, fallbackName: string | null): 
     throw new AppError('FORMAT_INVALID', '成品类型只支持 drone-pack / mbtiles / workspace-only', { field: 'format' });
   }
   const name = normalizePackName(typeof value.name === 'string' ? value.name : fallbackName ?? defaultPackName());
-  const versionRaw = typeof value.version === 'string' ? value.version.trim() : new Date().toISOString().slice(0, 10);
+  const versionRaw = typeof value.version === 'string' ? value.version.trim() : defaultPackVersion();
   if (!versionRaw || versionRaw.length > 64 || /[\u0000-\u001f\u007f]/.test(versionRaw)) {
     throw new AppError('VERSION_INVALID', '版本号不能为空、不能含控制字符，且不超过 64 字符', { field: 'version' });
   }
@@ -342,8 +352,20 @@ export function normalizeOutputSpec(raw: unknown, fallbackName: string | null): 
   return { format, name, version: versionRaw, keepWorkspace, zooms, ...(style ? { style } : {}) };
 }
 
+export function defaultPackVersion(now = new Date()): string {
+  const date = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+  ].join('-');
+  const time = [now.getHours(), now.getMinutes(), now.getSeconds()]
+    .map((value) => String(value).padStart(2, '0'))
+    .join('');
+  return `${date}-${time}`;
+}
+
 export function defaultPackName(now = new Date()): string {
-  return `UOM适飞空域-${now.toISOString().slice(0, 10)}`;
+  return `UOM适飞空域-${defaultPackVersion(now)}`;
 }
 
 export function normalizePackName(name: string): string {

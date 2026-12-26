@@ -114,6 +114,9 @@ test('本地 Web API：鉴权流程隔离、任务/worker、续存冲突、日�
 
     const enabled = await client.ok('/api/v1/logging', { method: 'PUT', body: { enabled: true } })
     assert.equal(enabled.enabled, true)
+    const workbench = await client.ok('/api/v1/workbench')
+    assert.equal(workbench.limits.maxRoots, 4096)
+    assert.equal(workbench.limits.maxExpectedWmsRequests, 24576)
 
     // CSRF / Origin 安全边界。
     const noCsrf = await client.call('/api/v1/logging', { method: 'PUT', body: { enabled: false }, csrf: false })
@@ -216,9 +219,19 @@ test('本地 Web API：鉴权流程隔离、任务/worker、续存冲突、日�
     assert.equal(tooLarge.status, 400)
     assert.equal(tooLarge.data.error.code, 'BBOX_TOO_LARGE')
     assert.equal(tooLarge.data.error.field, 'bbox')
+    const outsideChina = await client.call('/api/v1/jobs', {
+      method: 'POST',
+      body: {
+        bbox: { minLng: 135.6, minLat: 34.5, maxLng: 136, maxLat: 35 },
+        output: { format: 'drone-pack', name: '境外', keepWorkspace: true, zooms: [3, 15] },
+      },
+    })
+    assert.equal(outsideChina.status, 400)
+    assert.equal(outsideChina.data.error.code, 'BBOX_OUTSIDE_CHINA')
+    assert.equal(outsideChina.data.error.field, 'bbox')
 
     const bbox = oneRootBBox()
-    const baseOutput = { format: 'drone-pack', name: '测试包A', version: 'v1', keepWorkspace: true, zooms: [5, 8] }
+    const baseOutput = { format: 'drone-pack', name: '测试包A', keepWorkspace: true, zooms: [5, 8] }
     mock.control.failWmsNext = 1
     const first = (await client.ok('/api/v1/jobs', {
       method: 'POST',
@@ -233,6 +246,7 @@ test('本地 Web API：鉴权流程隔离、任务/worker、续存冲突、日�
     assert.equal(firstDone.fetch.retries, 1)
     assert.equal(firstDone.fetch.rootAttempts, 2)
     assert.equal(firstDone.outputSpec.format, 'drone-pack')
+    assert.match(firstDone.outputSpec.version, /^\d{4}-\d{2}-\d{2}-\d{6}$/)
     assert.equal(firstDone.export.state, 'complete')
     assert.equal(firstDone.export.result.fileName, '测试包A.zip')
     assert.equal(firstDone.export.result.kind, 'drone-pack')

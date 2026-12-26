@@ -37,6 +37,8 @@ export interface LoggingState {
   recordCount: number
   totalBytes: number
   files: LogFileInfo[]
+  updatedAt: string | null
+  currentFile: string | null
 }
 
 export interface LogEvent {
@@ -228,7 +230,6 @@ export interface DraftState {
   providerId: string
   format: OutputFormat
   name: string
-  version: string
   keepWorkspace: boolean
   destinationId: string
   zooms: [number, number]

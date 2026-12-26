@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { app, saveTiandituKey } from '../store'
-import { clamp, fromDisplay, lngLatToWorld, toDisplay, worldToLngLat, TILE_SIZE } from '../geo'
+import { CHINA_BOUNDS, MIN_MAP_ZOOM, clamp, fromDisplay, lngLatToWorld, tileScreenSizeAtZoom, toDisplay, worldToLngLat } from '../geo'
 import type { BasemapProvider, BBox } from '../types'
 import AppIcon from './AppIcon.vue'
 
@@ -22,11 +22,21 @@ type DragState =
   | { kind: 'select'; pointerId: number; startX: number; startY: number; startLngLat: LngLat; moved: boolean }
   | { kind: 'resize'; pointerId: number; startX: number; startY: number; handle: string; startBbox: BBox; moved: boolean }
 
+interface ZoomAnimation {
+  from: number
+  to: number
+  anchor: LngLat
+  px: number
+  py: number
+  startedAt: number
+  duration: number
+}
+
 const MAX_TILE_RETRIES = 2
 const shell = ref<HTMLDivElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
-const mode = ref<'select' | 'pan'>('select')
-const cursor = ref('crosshair')
+const mode = ref<'select' | 'pan'>('pan')
+const cursor = ref('grab')
 const spaceDown = ref(false)
 const mapStatus = ref<'unavailable' | 'idle' | 'loading' | 'loaded' | 'partial' | 'error'>('idle')
 const visibleStats = reactive({ loaded: 0, pending: 0, failed: 0 })
@@ -39,6 +49,8 @@ let cssW = 0
 let cssH = 0
 let dpr = 1
 let raf = 0
+let zoomRaf = 0
+let zoomAnim: ZoomAnimation | null = null
 let drag: DragState | null = null
 let resizeObserver: ResizeObserver | null = null
 
@@ -69,12 +81,20 @@ onMounted(() => {
   resizeObserver.observe(el)
   resize()
   window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', onPointerCancel)
 })
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', onPointerUp)
+  window.removeEventListener('pointercancel', onPointerCancel)
   if (raf) cancelAnimationFrame(raf)
+  if (zoomRaf) cancelAnimationFrame(zoomRaf)
+  zoomAnim = null
   for (const entry of tiles.values()) if (entry.timer !== null) window.clearTimeout(entry.timer)
   tiles.clear()
 })
@@ -91,6 +111,7 @@ function crs(): string {
 
 function resize(): void {
   if (!shell.value || !canvas.value || !ctx) return
+  cancelZoomAnimation()
   const rect = shell.value.getBoundingClientRect()
   cssW = Math.max(1, Math.round(rect.width))
   cssH = Math.max(1, Math.round(rect.height))
@@ -109,9 +130,74 @@ function requestDraw(): void {
   })
 }
 
+function cancelZoomAnimation(): void {
+  if (zoomRaf) cancelAnimationFrame(zoomRaf)
+  zoomRaf = 0
+  zoomAnim = null
+}
+
+function startZoomTo(target: number, px: number, py: number): void {
+  const from = app.draft.view.zoom
+  const to = clamp(target, MIN_MAP_ZOOM, 18)
+  if (Math.abs(to - from) < 0.0001) {
+    cancelZoomAnimation()
+    return
+  }
+  zoomAnim = {
+    from,
+    to,
+    anchor: screenToWgs(px, py),
+    px,
+    py,
+    startedAt: performance.now(),
+    duration: 150,
+  }
+  if (zoomRaf) cancelAnimationFrame(zoomRaf)
+  zoomRaf = requestAnimationFrame(stepZoom)
+}
+
+function stepZoom(now: number): void {
+  const anim = zoomAnim
+  if (!anim) {
+    zoomRaf = 0
+    return
+  }
+  const progress = Math.min(1, Math.max(0, (now - anim.startedAt) / anim.duration))
+  const eased = 1 - (1 - progress) ** 3
+  const zoom = anim.from + (anim.to - anim.from) * eased
+  const anchorDisplay = toDisplay(anim.anchor, crs())
+  const anchorWorld = lngLatToWorld(anchorDisplay.lng, anchorDisplay.lat, zoom)
+  const centerDisplay = worldToLngLat(
+    anchorWorld.x - (anim.px - cssW / 2),
+    anchorWorld.y - (anim.py - cssH / 2),
+    zoom,
+  )
+  app.draft.view.zoom = zoom
+  app.draft.view.center = clampViewCenter(fromDisplay(centerDisplay, crs()))
+  requestDraw()
+  if (progress < 1) {
+    zoomRaf = requestAnimationFrame(stepZoom)
+  } else {
+    zoomRaf = 0
+    zoomAnim = null
+  }
+}
+
 function displayCenter(): LngLat {
   const [lng, lat] = app.draft.view.center
   return toDisplay({ lng, lat }, crs())
+}
+
+function clampChinaPoint(point: LngLat): LngLat {
+  return {
+    lng: clamp(point.lng, CHINA_BOUNDS.minLng, CHINA_BOUNDS.maxLng),
+    lat: clamp(point.lat, CHINA_BOUNDS.minLat, CHINA_BOUNDS.maxLat),
+  }
+}
+
+function clampViewCenter(point: LngLat): [number, number] {
+  const fixed = clampChinaPoint(point)
+  return [fixed.lng, fixed.lat]
 }
 
 function screenToDisplay(px: number, py: number): LngLat {
@@ -142,13 +228,14 @@ function draw(): void {
   ctx.fillRect(0, 0, cssW, cssH)
   const current = provider.value
   let loaded = 0
+  let fallbackVisible = false
   let pending = 0
   let failed = 0
   if (current?.available && current.layers.length > 0) {
     const zoom = app.draft.view.zoom
     const tileZ = clamp(Math.round(zoom), current.minZoom, current.maxZoom)
     const n = 2 ** tileZ
-    const tileScreen = TILE_SIZE * 2 ** (tileZ - zoom)
+    const tileScreen = tileScreenSizeAtZoom(zoom, tileZ)
     const center = displayCenter()
     const centerWorld = lngLatToWorld(center.lng, center.lat, zoom)
     const minTx = Math.floor((centerWorld.x - cssW / 2) / tileScreen)
@@ -172,8 +259,10 @@ function draw(): void {
             ctx.drawImage(entry.img, sx, sy, tileScreen + 0.4, tileScreen + 0.4)
             loaded += 1
           } else if (entry.status === 'error') {
+            if (drawParentFallback(current, layer.id, tx, ty, tileZ, tileScreen, centerWorld)) fallbackVisible = true
             failed += 1
           } else {
+            if (drawParentFallback(current, layer.id, tx, ty, tileZ, tileScreen, centerWorld)) fallbackVisible = true
             pending += 1
           }
         }
@@ -189,8 +278,51 @@ function draw(): void {
   else if (loaded > 0) mapStatus.value = 'loaded'
   else mapStatus.value = 'idle'
 
-  if (loaded === 0) drawGraticule()
+  if (loaded === 0 && !fallbackVisible) drawGraticule()
   drawSelection()
+}
+
+function drawParentFallback(
+  current: BasemapProvider,
+  layerId: string,
+  tx: number,
+  ty: number,
+  tileZ: number,
+  tileScreen: number,
+  centerWorld: { x: number; y: number },
+): boolean {
+  if (!ctx) return false
+  const lowestZ = Math.max(MIN_MAP_ZOOM, current.minZoom)
+  for (let depth = 1; depth <= Math.min(5, tileZ - lowestZ); depth += 1) {
+    const parentZ = tileZ - depth
+    const factor = 2 ** depth
+    const parentX = Math.floor(tx / factor)
+    const parentY = Math.floor(ty / factor)
+    const parent = tiles.get(`${current.id}:${layerId}:${parentZ}/${parentX}/${parentY}`)
+    if (!parent || parent.status !== 'loaded' || !parent.img.complete || parent.img.naturalWidth <= 0) continue
+    const parentTileScreen = tileScreen * factor
+    const parentXScreen = parentX * parentTileScreen - centerWorld.x + cssW / 2
+    const parentYScreen = parentY * parentTileScreen - centerWorld.y + cssH / 2
+    const subX = tx - parentX * factor
+    const subY = ty - parentY * factor
+    const sourceW = parent.img.naturalWidth / factor
+    const sourceH = parent.img.naturalHeight / factor
+    const targetX = parentXScreen + subX * tileScreen
+    const targetY = parentYScreen + subY * tileScreen
+    ctx.drawImage(
+      parent.img,
+      subX * sourceW,
+      subY * sourceH,
+      sourceW,
+      sourceH,
+      targetX,
+      targetY,
+      tileScreen + 0.4,
+      tileScreen + 0.4,
+    )
+    return true
+  }
+  return false
 }
 
 function tileUrl(template: string, x: number, y: number, z: number): string {
@@ -344,7 +476,9 @@ function hitHandle(px: number, py: number): string | null {
 
 function localPoint(event: PointerEvent | WheelEvent): [number, number] {
   const rect = canvas.value!.getBoundingClientRect()
-  return [event.clientX - rect.left, event.clientY - rect.top]
+  const clientX = Number.isFinite(event.clientX) ? event.clientX : rect.left + rect.width / 2
+  const clientY = Number.isFinite(event.clientY) ? event.clientY : rect.top + rect.height / 2
+  return [clientX - rect.left, clientY - rect.top]
 }
 
 function handleCursor(handle: string | null): string {
@@ -355,8 +489,9 @@ function handleCursor(handle: string | null): string {
 }
 
 function onPointerDown(event: PointerEvent): void {
-  if (event.button === 2 || !canvas.value) return
+  if (event.button === 2 || !canvas.value || drag) return
   event.preventDefault()
+  cancelZoomAnimation()
   canvas.value.focus({ preventScroll: true })
   const [px, py] = localPoint(event)
   const panning = mode.value === 'pan' || spaceDown.value || event.button === 1
@@ -390,13 +525,15 @@ function onPointerDown(event: PointerEvent): void {
         pointerId: event.pointerId,
         startX: px,
         startY: py,
-        startLngLat: screenToWgs(px, py),
+        startLngLat: clampChinaPoint(screenToWgs(px, py)),
         moved: false,
       }
       cursor.value = 'crosshair'
     }
   }
-  canvas.value.setPointerCapture?.(event.pointerId)
+  try {
+    canvas.value.setPointerCapture?.(event.pointerId)
+  } catch { /* ignore */ }
 }
 
 function onPointerMove(event: PointerEvent): void {
@@ -412,23 +549,23 @@ function onPointerMove(event: PointerEvent): void {
   if (drag.kind === 'pan') {
     const next = worldToLngLat(drag.centerWorld.x - dx, drag.centerWorld.y - dy, app.draft.view.zoom)
     const wgs = fromDisplay(next, crs())
-    app.draft.view.center = [clamp(wgs.lng, -179.999, 179.999), clamp(wgs.lat, -85, 85)]
+    app.draft.view.center = clampViewCenter(wgs)
   } else if (drag.kind === 'select') {
-    const current = screenToWgs(px, py)
+    const current = clampChinaPoint(screenToWgs(px, py))
     app.draft.bbox = {
-      minLng: clamp(Math.min(drag.startLngLat.lng, current.lng), -180, 180),
-      maxLng: clamp(Math.max(drag.startLngLat.lng, current.lng), -180, 180),
-      minLat: clamp(Math.min(drag.startLngLat.lat, current.lat), -85.0511, 85.0511),
-      maxLat: clamp(Math.max(drag.startLngLat.lat, current.lat), -85.0511, 85.0511),
+      minLng: Math.min(drag.startLngLat.lng, current.lng),
+      maxLng: Math.max(drag.startLngLat.lng, current.lng),
+      minLat: Math.min(drag.startLngLat.lat, current.lat),
+      maxLat: Math.max(drag.startLngLat.lat, current.lat),
     }
   } else {
-    const current = screenToWgs(px, py)
+    const current = clampChinaPoint(screenToWgs(px, py))
     const next = { ...drag.startBbox }
     const handle = drag.handle
-    if (handle.includes('w')) next.minLng = clamp(current.lng, -180, next.maxLng - 0.000001)
-    else next.maxLng = clamp(current.lng, next.minLng + 0.000001, 180)
-    if (handle.includes('n')) next.maxLat = clamp(current.lat, next.minLat + 0.000001, 85.0511)
-    else next.minLat = clamp(current.lat, -85.0511, next.maxLat - 0.000001)
+    if (handle.includes('w')) next.minLng = clamp(current.lng, CHINA_BOUNDS.minLng, next.maxLng - 0.000001)
+    else next.maxLng = clamp(current.lng, next.minLng + 0.000001, CHINA_BOUNDS.maxLng)
+    if (handle.includes('n')) next.maxLat = clamp(current.lat, next.minLat + 0.000001, CHINA_BOUNDS.maxLat)
+    else next.minLat = clamp(current.lat, CHINA_BOUNDS.minLat, next.maxLat - 0.000001)
     app.draft.bbox = next
   }
   requestDraw()
@@ -452,29 +589,26 @@ function onPointerCancel(event: PointerEvent): void {
 function onWheel(event: WheelEvent): void {
   event.preventDefault()
   const [px, py] = localPoint(event)
-  const before = screenToWgs(px, py)
-  const nextZoom = clamp(app.draft.view.zoom * Math.exp(-event.deltaY * 0.0015), 2, 18)
-  const displayBefore = toDisplay(before, crs())
-  const beforeWorld = lngLatToWorld(displayBefore.lng, displayBefore.lat, nextZoom)
-  const centerDisplay = worldToLngLat(beforeWorld.x - (px - cssW / 2), beforeWorld.y - (py - cssH / 2), nextZoom)
-  const centerWgs = fromDisplay(centerDisplay, crs())
-  app.draft.view.zoom = nextZoom
-  app.draft.view.center = [clamp(centerWgs.lng, -179.999, 179.999), clamp(centerWgs.lat, -85, 85)]
-  requestDraw()
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 360 : 1
+  const delta = clamp(event.deltaY * unit, -240, 240)
+  const base = zoomAnim ? zoomAnim.to : app.draft.view.zoom
+  const target = clamp(base * Math.exp(-delta * 0.0015), MIN_MAP_ZOOM, 18)
+  startZoomTo(target, px, py)
 }
 
 function zoomBy(delta: number): void {
-  app.draft.view.zoom = clamp(app.draft.view.zoom + delta, 2, 18)
-  requestDraw()
+  const base = zoomAnim ? zoomAnim.to : app.draft.view.zoom
+  startZoomTo(base + delta, cssW / 2, cssH / 2)
 }
 
 function panBy(dx: number, dy: number): void {
+  cancelZoomAnimation()
   const zoom = app.draft.view.zoom
   const center = displayCenter()
   const world = lngLatToWorld(center.lng, center.lat, zoom)
   const next = worldToLngLat(world.x - dx, world.y - dy, zoom)
   const wgs = fromDisplay(next, crs())
-  app.draft.view.center = [clamp(wgs.lng, -179.999, 179.999), clamp(wgs.lat, -85, 85)]
+  app.draft.view.center = clampViewCenter(wgs)
   requestDraw()
 }
 
@@ -534,6 +668,7 @@ function onKeyUp(event: KeyboardEvent): void {
 }
 
 function onWindowBlur(): void {
+  cancelZoomAnimation()
   spaceDown.value = false
   drag = null
   cursor.value = mode.value === 'pan' ? 'grab' : 'crosshair'
@@ -559,11 +694,8 @@ async function saveKey(): Promise<void> {
       :style="{ cursor, touchAction: 'none' }"
       tabindex="0"
       role="application"
-      aria-label="空域范围地图。拖拽框选 WGS-84 矩形，拖动四角调整；方向键平移，加减号缩放，Esc 清除。无底图时仍可通过右侧精确输入经纬度。"
+      aria-label="空域范围地图。默认拖拽平移；选择框选工具后拖拽绘制矩形并拖动四角调整；方向键平移，加减号缩放，Esc 清除。"
       @pointerdown="onPointerDown"
-      @pointermove="onPointerMove"
-      @pointerup="onPointerUp"
-      @pointercancel="onPointerCancel"
       @pointerleave="!drag && (cursor = handleCursor(null))"
       @wheel="onWheel"
       @keydown="onKeyDown"
@@ -576,21 +708,21 @@ async function saveKey(): Promise<void> {
         <button
           type="button"
           class="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition"
-          :class="mode === 'select' ? 'bg-brand text-white' : 'text-muted hover:bg-brand-soft hover:text-brand-strong'"
-          :aria-pressed="mode === 'select'"
-          @click="setMode('select')"
-        >
-          <AppIcon name="map" :size="16" />框选
-        </button>
-        <button
-          type="button"
-          class="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition"
           :class="mode === 'pan' ? 'bg-brand text-white' : 'text-muted hover:bg-brand-soft hover:text-brand-strong'"
           :aria-pressed="mode === 'pan'"
           title="也可以按住空格拖拽平移"
           @click="setMode('pan')"
         >
-          <AppIcon name="compass" :size="16" />平移
+          <AppIcon name="move" :size="16" />平移
+        </button>
+        <button
+          type="button"
+          class="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition"
+          :class="mode === 'select' ? 'bg-brand text-white' : 'text-muted hover:bg-brand-soft hover:text-brand-strong'"
+          :aria-pressed="mode === 'select'"
+          @click="setMode('select')"
+        >
+          <AppIcon name="map" :size="16" />框选
         </button>
         <span class="mx-1 h-5 w-px bg-line" aria-hidden="true" />
         <button type="button" class="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition hover:bg-brand-soft hover:text-brand-strong" aria-label="放大" @click="zoomBy(1)">
@@ -634,20 +766,17 @@ async function saveKey(): Promise<void> {
           </button>
         </div>
         <div v-if="showSettings" class="w-[min(330px,calc(100vw-48px))] rounded-xl border border-line bg-surface p-4 text-left shadow-lg" @pointerdown.stop>
-          <div class="flex items-start justify-between gap-3">
+          <div class="flex items-center justify-between gap-3">
             <div>
               <div class="text-sm font-semibold text-ink">{{ provider?.name }}</div>
-              <div class="mt-1 text-xs leading-5 text-muted">{{ provider?.description }}</div>
+              <div class="mt-0.5 text-[11px] text-muted">{{ provider?.crs }}</div>
             </div>
             <button type="button" class="rounded-md p-1 text-muted hover:bg-surface-soft" aria-label="关闭底图设置" @click="showSettings = false">
               <AppIcon name="x" :size="16" />
             </button>
           </div>
-          <div class="mt-3 rounded-lg bg-surface-soft px-2.5 py-2 text-[11px] leading-5 text-muted">
-            坐标系：{{ provider?.crs }} · 内部框选与抓取统一为 WGS-84
-          </div>
           <form v-if="provider?.requiresKey" class="mt-3" @submit.prevent="saveKey">
-            <label for="tdt-key" class="field-label !text-xs">天地图 Key（tk）</label>
+            <label for="tdt-key" class="field-label !text-xs">天地图 Key</label>
             <input
               id="tdt-key"
               v-model="keyInput"
@@ -655,7 +784,7 @@ async function saveKey(): Promise<void> {
               autocomplete="new-password"
               spellcheck="false"
               class="field-input !min-h-10 !text-xs"
-              placeholder="留空并保存可清除本机配置"
+              placeholder="留空可清除"
               :disabled="keyBusy"
             />
             <div class="mt-1.5 flex items-center justify-between gap-2">
@@ -666,9 +795,7 @@ async function saveKey(): Promise<void> {
                 {{ keyBusy ? '保存中…' : '保存 Key' }}
               </button>
             </div>
-            <p class="mt-2 text-[11px] leading-4 text-muted">Key 只保存在服务端本机配置，不写入浏览器草稿或日志。没有 Key 也可以无底图框选。</p>
           </form>
-          <p v-else class="mt-3 text-[11px] leading-5 text-muted">公共 OSM 瓦片无 SLA 且国内可能较慢；仅作为你显式选择的可选底图，不要批量预取。</p>
         </div>
       </div>
     </div>
@@ -689,9 +816,7 @@ async function saveKey(): Promise<void> {
           <AppIcon v-else-if="mapStatus === 'unavailable' || mapStatus === 'error' || mapStatus === 'partial'" name="wifiOff" :size="14" />
           <AppIcon v-else-if="mapStatus === 'loaded'" name="check" :size="14" />
           <AppIcon v-else name="layers" :size="14" />
-          <span>
-            {{ statusLabel }}<template v-if="mapStatus === 'unavailable'">：{{ provider?.unavailableReason }}</template>
-          </span>
+          <span>{{ statusLabel }}</span>
           <button
             v-if="mapStatus === 'partial' || mapStatus === 'error'"
             type="button"
@@ -718,8 +843,15 @@ async function saveKey(): Promise<void> {
 
 @media (max-width: 900px) {
   .map-shell {
-    height: 480px;
-    min-height: 420px;
+    height: 440px;
+    min-height: 380px;
+  }
+}
+
+@media (min-width: 901px) and (max-width: 1279px) {
+  .map-shell {
+    height: 560px;
+    min-height: 560px;
   }
 }
 </style>

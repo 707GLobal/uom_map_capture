@@ -3,7 +3,13 @@ import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import JobPanel from '../components/JobPanel.vue'
 import CompletionPanel from '../components/CompletionPanel.vue'
+import RangePanel from '../components/RangePanel.vue'
+import OutputPanel from '../components/OutputPanel.vue'
+import HistoryDrawer from '../components/HistoryDrawer.vue'
+import DiagnosticsDrawer from '../components/DiagnosticsDrawer.vue'
 import { app, makeDefaultDraft } from '../store'
+import { defaultPackName } from '../util'
+import { TILE_SIZE, tileScreenSizeAtZoom } from '../geo'
 import type { AuthState, JobRecord, LoggingState, WorkbenchMeta } from '../types'
 
 const csrfToken = 'test-csrf-token'
@@ -18,6 +24,8 @@ const loggingState = (): LoggingState => ({
   recordCount: 0,
   totalBytes: 0,
   files: [],
+  updatedAt: null,
+  currentFile: null,
 })
 
 const workbench: WorkbenchMeta = {
@@ -63,8 +71,8 @@ const workbench: WorkbenchMeta = {
   },
   limits: {
     minAreaDeg2: 0.000001,
-    maxRoots: 1024,
-    maxExpectedWmsRequests: 6144,
+    maxRoots: 4096,
+    maxExpectedWmsRequests: 24576,
     maxQps: 30,
     defaultQps: 3,
     defaultSize: 1024,
@@ -184,8 +192,14 @@ beforeEach(() => {
     }
     if (pathname === '/api/v1/auth/state') return json(fake.auth)
     if (pathname === '/api/v1/logging' && method === 'GET') return json(fake.logging)
+    if (pathname === '/api/v1/logging/events') return json({ events: [] })
     if (pathname === '/api/v1/logging' && method === 'PUT') {
-      fake.logging = { ...fake.logging, enabled: Boolean(body.enabled) }
+      fake.logging = {
+        ...fake.logging,
+        enabled: Boolean(body.enabled),
+        updatedAt: body.enabled ? new Date().toISOString() : null,
+        currentFile: body.enabled ? 'uom-test.jsonl' : null,
+      }
       return json(fake.logging)
     }
     if (pathname === '/api/v1/workbench') return json(workbench)
@@ -251,15 +265,22 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  for (const vm of mountedApps) {
+    try { vm.unmount() } catch { /* 已卸载 */ }
+  }
+  mountedApps.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
 })
 
+const mountedApps = new Set<ReturnType<typeof createApp>>()
+
 function mount(component: unknown): ReturnType<typeof createApp> {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const vm = createApp(component as never)
+  mountedApps.add(vm)
   vm.mount(host)
   return vm
 }
@@ -285,6 +306,7 @@ describe('独占登录与错误反馈', () => {
     expect(document.body.textContent).not.toContain('在地图上框选范围')
     expect(document.body.textContent).not.toContain('下一步：选择输出')
     expect(document.body.textContent).not.toContain('开始抓取并生成离线包')
+    expect(document.querySelector('label[for="login-captcha"]')?.textContent).toContain('（不区分大小写）')
     const toggle = document.querySelector('[role="switch"]') as HTMLButtonElement
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(toggle.textContent).toContain('已关闭')
@@ -328,11 +350,40 @@ describe('独占登录与错误反馈', () => {
 
     fake.mapFail = false
     buttonByText(document, '重试地图授权').click()
-    await waitFor(() => document.body.textContent?.includes('在地图上框选范围') === true, 4000)
+    await waitFor(() => document.querySelector('#range-title')?.textContent === '框选范围', 4000)
     expect(document.body.textContent).not.toContain('登录 UOM')
     expect(document.body.textContent).toContain('tester')
-    expect(document.body.textContent).toContain('底图不可用')
-    expect(document.body.textContent).toContain('记录诊断日志')
+    expect(document.body.textContent).toContain('任务记录')
+    expect(document.body.textContent).not.toContain('未处理')
+    await waitFor(() => document.body.textContent?.includes('底图不可用') === true)
+    expect(document.body.textContent).toContain('记录原始日志')
+    const panButton = buttonByText(document, '平移')
+    expect(panButton.getAttribute('aria-pressed')).toBe('true')
+    const mapCanvas = document.querySelector('canvas') as HTMLCanvasElement
+    const centerBefore = [...app.draft.view.center]
+    const pointer = (type: string, x: number) => {
+      const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: 100, button: 0 })
+      Object.defineProperty(event, 'pointerId', { value: 1 })
+      mapCanvas.dispatchEvent(event)
+    }
+    pointer('pointerdown', 100)
+    pointer('pointermove', 160)
+    pointer('pointerup', 160)
+    expect(app.draft.view.center[0]).not.toBe(centerBefore[0])
+    expect(app.draft.view.center[1]).toBeCloseTo(centerBefore[1], 6)
+    expect(app.draft.bbox).toBeNull()
+    app.draft.view.center = [104.2, 35.9]
+    app.draft.view.zoom = 4.2
+    await nextTick()
+    const wheel = new MouseEvent('wheel', { bubbles: true, cancelable: true, clientX: 0.5, clientY: 0.5 })
+    Object.defineProperty(wheel, 'deltaY', { value: -200 })
+    mapCanvas.dispatchEvent(wheel)
+    expect(app.draft.view.zoom).toBe(4.2)
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    await nextTick()
+    expect(app.draft.view.zoom).toBeGreaterThan(5)
+    expect(app.draft.view.center[0]).toBeCloseTo(104.2, 4)
+    expect(app.draft.view.center[1]).toBeCloseTo(35.9, 4)
     vm.unmount()
   })
 })
@@ -404,7 +455,7 @@ describe('阶段面板的诚实状态', () => {
     expect(progress.getAttribute('aria-valuemax')).toBe('4')
     expect(progress.firstElementChild?.getAttribute('style') ?? '').toMatch(/width:\s*25%/)
     expect(document.body.textContent).toContain('抓取未完成')
-    expect(document.body.textContent).toContain('实际 HTTP')
+    expect(document.body.textContent).toContain('HTTP 请求')
     expect(document.body.textContent).toContain('重试')
     expect(document.body.textContent).toContain('重试未完成部分')
     expect(document.body.textContent).not.toContain('100%')
@@ -424,8 +475,8 @@ describe('阶段面板的诚实状态', () => {
     app.jobs = [job]
     const vm = mount(JobPanel)
     await nextTick()
-    expect(document.body.textContent).toContain('空域已抓到，但生成离线包失败')
-    expect(document.body.textContent).toContain('抓取结果仍保留')
+    expect(document.body.textContent).toContain('生成离线包失败')
+    expect(document.body.textContent).toContain('离线包 CRC 校验失败')
     expect(document.body.textContent).toContain('只重试生成')
     expect(document.body.textContent).not.toContain('重试未完成部分')
     vm.unmount()
@@ -456,14 +507,21 @@ describe('阶段面板的诚实状态', () => {
     app.jobs = [doneJob]
     let vm = mount(CompletionPanel)
     await nextTick()
-    expect(document.body.textContent).toContain('并通过校验')
+    expect(document.body.textContent).toContain('离线包已生成')
+    expect(document.body.textContent).toContain('校验通过')
+    expect(document.body.textContent).not.toContain('版本 v1')
     const link = document.querySelector('a[download]') as HTMLAnchorElement
     expect(link.getAttribute('href')).toBe('/api/v1/jobs/job-done-1/download')
     expect(link.textContent).toContain('下载 App 包')
     expect(document.body.textContent).toContain('保持登录（挂起）')
     expect(document.body.textContent).toContain('退出登录')
-    buttonByText(document, '怎么在 Drone Scanner 中使用').click()
+    const guideButton = document.querySelector('button[aria-controls="import-guide"]') as HTMLButtonElement
+    expect(guideButton.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('#import-guide')?.classList.contains('is-open')).toBe(false)
+    guideButton.click()
     await nextTick()
+    expect(guideButton.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('#import-guide')?.classList.contains('is-open')).toBe(true)
     expect(document.body.textContent).toContain('设置 → 图层设置 → 适飞空域 → 导入')
     buttonByText(document, '保持登录（挂起）').click()
     expect(app.step).toBe(1)
@@ -479,10 +537,125 @@ describe('阶段面板的诚实状态', () => {
     app.jobs = [emptyJob]
     vm = mount(CompletionPanel)
     await nextTick()
-    expect(document.body.textContent).toContain('抓取完成，此范围没有发现可导出的空域数据')
+    expect(document.body.textContent).toContain('未发现可导出的空域数据')
     expect(document.querySelector('a[download]')).toBeNull()
-    expect(document.body.textContent).not.toContain('并通过校验')
-    expect(document.body.textContent).toContain('已检查 1 / 1 个 root')
+    expect(document.body.textContent).not.toContain('校验通过')
+    expect(document.body.textContent).toContain('已检查 Root')
+    expect(document.body.textContent).toContain('1 / 1')
+    vm.unmount()
+  })
+})
+
+describe('范围提示、展开控件与命名', () => {
+  it('默认成品名包含本地日期与时分秒', () => {
+    expect(defaultPackName(new Date(2026, 11, 26, 9, 8, 7))).toBe('UOM适飞空域-2026-12-26-090807')
+    const draft = makeDefaultDraft()
+    expect(draft.view.center).toEqual([104.2, 35.9])
+    expect(draft.view.zoom).toBe(4.2)
+  })
+
+  it('瓦片屏幕尺寸在整数级别切换前后保持连续', () => {
+    for (const zoom of [4.2, 4.49, 4.51, 5.2, 5.49, 5.51, 8.3]) {
+      const tileZ = Math.round(zoom)
+      const tileScreen = tileScreenSizeAtZoom(zoom, tileZ)
+      // 2^tileZ 个瓦片在当前 zoom 下的总宽度，必须等于整个世界宽度 256 * 2^zoom。
+      expect(tileScreen * 2 ** tileZ).toBeCloseTo(TILE_SIZE * 2 ** zoom, 6)
+    }
+    const beforeSwitch = tileScreenSizeAtZoom(4.499, 4) * 2 ** 4
+    const afterSwitch = tileScreenSizeAtZoom(4.501, 5) * 2 ** 5
+    expect(afterSwitch / beforeSwitch).toBeCloseTo(2 ** 0.002, 8)
+  })
+
+  it('第一步超大范围只提示，不阻止下一步；开始任务时才硬性限制', async () => {
+    app.workbench = workbench
+    app.draft.bbox = { minLng: 73, minLat: 18, maxLng: 135.5, maxLat: 54.5 }
+    const vm = mount(RangePanel)
+    await nextTick()
+    expect(document.body.textContent).toContain('超过单任务上限 4096 个')
+    const next = buttonByText(document, '下一步 · 选择输出')
+    expect(next.disabled).toBe(false)
+    next.click()
+    await nextTick()
+    expect(app.step).toBe(2)
+    vm.unmount()
+
+    const outputVm = mount(OutputPanel)
+    await nextTick()
+    expect(document.body.textContent).toContain('超过单任务 4096 个上限')
+    expect(buttonByText(document, '开始任务').disabled).toBe(true)
+    expect(document.body.textContent).not.toContain('将抓取所选范围')
+    outputVm.unmount()
+  })
+
+  it('框选范围限制在中国境内', async () => {
+    app.workbench = workbench
+    app.draft.bbox = { minLng: 135.6, minLat: 34.5, maxLng: 136, maxLat: 35 }
+    const vm = mount(RangePanel)
+    await nextTick()
+    expect(document.body.textContent).toContain('仅支持中国境内范围')
+    expect(buttonByText(document, '下一步 · 选择输出').disabled).toBe(true)
+    vm.unmount()
+  })
+
+  it('折叠面板使用常见下拉箭头、平滑高度过渡，并提供高级参数说明', async () => {
+    app.workbench = workbench
+    app.draft.bbox = { minLng: 112.90, minLat: 28.19, maxLng: 112.98, maxLat: 28.27 }
+    const vm = mount(OutputPanel)
+    await nextTick()
+    const trigger = document.querySelector('button[aria-controls="advanced-settings"]') as HTMLButtonElement
+    const panel = document.querySelector('#advanced-settings') as HTMLElement
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect([...trigger.querySelectorAll('path')].map((path) => path.getAttribute('d'))).toContain('m5 9 7 7 7-7')
+    expect(panel.classList.contains('is-open')).toBe(false)
+    trigger.click()
+    await nextTick()
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    expect(panel.classList.contains('is-open')).toBe(true)
+    expect(document.body.textContent).toContain('每秒请求数')
+    expect(document.body.textContent).toContain('失败后重试轮数')
+    expect(document.body.textContent).toContain('单张瓦片边长')
+    expect(document.body.textContent).toContain('Zoom 为导出瓦片级别范围')
+    expect(document.body.textContent).not.toContain('版本号')
+    vm.unmount()
+  })
+
+  it('任务记录与日志诊断从左侧滑出', async () => {
+    app.historyOpen = true
+    let vm = mount(HistoryDrawer)
+    await nextTick()
+    let dialog = document.querySelector('[role="dialog"]') as HTMLElement
+    expect(dialog.className).toContain('justify-start')
+    expect(dialog.querySelector('aside')?.classList.contains('drawer-panel')).toBe(true)
+    expect(dialog.querySelector('aside')?.className).toContain('border-r')
+    vm.unmount()
+    document.body.innerHTML = ''
+
+    app.logging = {
+      ...loggingState(),
+      enabled: true,
+      updatedAt: new Date().toISOString(),
+      currentFile: 'uom-test.jsonl',
+    }
+    app.diagnosticsOpen = true
+    vm = mount(DiagnosticsDrawer)
+    await nextTick()
+    dialog = document.querySelector('[role="dialog"]') as HTMLElement
+    expect(dialog.className).toContain('justify-start')
+    expect(dialog.querySelector('aside')?.classList.contains('drawer-panel')).toBe(true)
+    expect(dialog.querySelector('aside')?.className).toContain('border-r')
+    expect(document.body.textContent).not.toContain('仅保存在本机供复盘分析')
+    expect(document.body.textContent).toContain('记录中')
+    expect(document.body.textContent).toContain('uom-test.jsonl')
+    expect(document.body.textContent).toContain('脱敏副本，用于反馈问题')
+    expect(document.body.textContent).toContain('直接读取原始日志')
+    const eventsTrigger = document.querySelector('button[aria-controls="diagnostics-events"]') as HTMLButtonElement
+    const eventsPanel = document.querySelector('#diagnostics-events') as HTMLElement
+    expect(eventsTrigger.getAttribute('aria-expanded')).toBe('false')
+    expect(eventsPanel.classList.contains('is-open')).toBe(false)
+    eventsTrigger.click()
+    await nextTick()
+    expect(eventsTrigger.getAttribute('aria-expanded')).toBe('true')
+    expect(eventsPanel.classList.contains('is-open')).toBe(true)
     vm.unmount()
   })
 })

@@ -33,14 +33,11 @@ function pick(job: JobRecord): void {
 
 <template>
   <Teleport to="body">
-    <div v-if="app.historyOpen" class="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-labelledby="history-title">
-      <button type="button" class="absolute inset-0 bg-ink/25 backdrop-blur-[2px]" aria-label="关闭任务记录" @click="app.historyOpen = false" />
-      <aside class="view-enter relative flex h-full w-full max-w-[480px] flex-col border-l border-line bg-surface shadow-2xl">
+    <div v-if="app.historyOpen" class="fixed inset-0 z-50 flex justify-start" role="dialog" aria-modal="true" aria-labelledby="history-title">
+      <button type="button" class="drawer-backdrop absolute inset-0 bg-ink/25 backdrop-blur-[2px]" aria-label="关闭任务记录" @click="app.historyOpen = false" />
+      <aside class="drawer-panel relative flex h-full w-full max-w-[480px] flex-col border-r border-line bg-surface shadow-2xl">
         <header class="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
-          <div>
-            <h2 id="history-title" class="text-base font-semibold text-ink">任务记录</h2>
-            <p class="mt-0.5 text-xs text-muted">记录保存在本机；服务重启后中断任务会出现在这里。</p>
-          </div>
+          <h2 id="history-title" class="text-base font-semibold text-ink">任务记录</h2>
           <button type="button" class="flex h-10 w-10 items-center justify-center rounded-lg text-muted hover:bg-surface-soft hover:text-ink" aria-label="关闭" @click="app.historyOpen = false">
             <AppIcon name="x" :size="19" />
           </button>
@@ -48,7 +45,7 @@ function pick(job: JobRecord): void {
         <div class="flex-1 overflow-y-auto p-4">
           <div v-if="!app.jobs.length" class="flex flex-col items-center py-16 text-center text-sm text-muted">
             <AppIcon name="history" :size="28" class="text-line-strong" />
-            <p class="mt-3">还没有任务记录。</p>
+            <p class="mt-3">暂无任务记录</p>
           </div>
           <div v-else class="space-y-2.5">
             <button
@@ -85,3 +82,20 @@ function pick(job: JobRecord): void {
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.drawer-backdrop {
+  animation: history-fade 180ms ease both;
+}
+.drawer-panel {
+  animation: history-slide-left 220ms cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+@keyframes history-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes history-slide-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+</style>

@@ -37,8 +37,15 @@ export function localDateStamp(date = new Date()): string {
   return `${y}-${m}-${d}`
 }
 
-export function defaultPackName(): string {
-  return `UOM适飞空域-${localDateStamp()}`
+export function localTimestamp(date = new Date()): string {
+  const time = [date.getHours(), date.getMinutes(), date.getSeconds()]
+    .map((value) => String(value).padStart(2, '0'))
+    .join('')
+  return `${localDateStamp(date)}-${time}`
+}
+
+export function defaultPackName(date = new Date()): string {
+  return `UOM适飞空域-${localTimestamp(date)}`
 }
 
 export function isValidPhone(value: string): boolean {

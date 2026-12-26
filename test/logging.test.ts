@@ -22,6 +22,8 @@ test('日志默认关闭、浏览器开关持久化、关闭后停止追加', ()
 
     const enabled = logger.setEnabled(true)
     assert.equal(enabled.enabled, true)
+    assert.match(enabled.currentFile ?? '', /^uom-.*\.jsonl$/)
+    assert.ok(enabled.updatedAt)
     assert.equal(existsSync(join(dir, 'logging.json')), true)
     const state = JSON.parse(readFileSync(join(dir, 'logging.json'), 'utf8')) as { enabled: boolean }
     assert.equal(state.enabled, true)
@@ -49,6 +51,9 @@ test('日志默认关闭、浏览器开关持久化、关闭后停止追加', ()
     restarted.info('test', 'after.disabled', {})
     assert.equal(readLogEvents(join(dir, 'logs'), { limit: 2000 }).length, afterDisable.length)
     assert.equal(JSON.parse(readFileSync(join(dir, 'logging.json'), 'utf8')).enabled, false)
+    assert.equal(restarted.getState().enabled, false)
+    assert.equal(restarted.getState().currentFile, null)
+    assert.equal(restarted.getState().updatedAt, null)
     restarted.shutdown()
     logger.shutdown()
   } finally {

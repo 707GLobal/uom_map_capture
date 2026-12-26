@@ -3,6 +3,22 @@ export interface LngLat { lng: number; lat: number }
 
 export const TILE_SIZE = 256
 export const MAX_LAT = 85.0511287798066
+export const MIN_MAP_ZOOM = 4
+/** 本工具只处理 UOM 中国适飞空域；框选和开始任务都限制在该矩形内。 */
+export const CHINA_BOUNDS = { minLng: 73, minLat: 18, maxLng: 135.5, maxLat: 54.5 } as const
+
+export function isWithinChina(lng: number, lat: number): boolean {
+  return lng >= CHINA_BOUNDS.minLng && lng <= CHINA_BOUNDS.maxLng && lat >= CHINA_BOUNDS.minLat && lat <= CHINA_BOUNDS.maxLat
+}
+
+export function isBBoxWithinChina(bbox: { minLng: number; minLat: number; maxLng: number; maxLat: number }): boolean {
+  return (
+    bbox.minLng >= CHINA_BOUNDS.minLng &&
+    bbox.maxLng <= CHINA_BOUNDS.maxLng &&
+    bbox.minLat >= CHINA_BOUNDS.minLat &&
+    bbox.maxLat <= CHINA_BOUNDS.maxLat
+  )
+}
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
@@ -24,6 +40,11 @@ export function worldToLngLat(x: number, y: number, zoom: number): LngLat {
   const n = Math.PI - (2 * Math.PI * y) / size
   const lat = (180 / Math.PI) * Math.atan(Math.sinh(n))
   return { lng, lat }
+}
+
+/** 某个瓦片在其所在整数级别 tileZ 下，显示到当前（可带小数的）zoom 时的屏幕边长。 */
+export function tileScreenSizeAtZoom(zoom: number, tileZ: number): number {
+  return TILE_SIZE * 2 ** (zoom - tileZ)
 }
 
 export function tileRangeForBBox(bbox: { minLng: number; minLat: number; maxLng: number; maxLat: number }, z: number): {

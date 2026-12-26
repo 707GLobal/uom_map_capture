@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { api, ApiError } from './api'
+import { CHINA_BOUNDS, MIN_MAP_ZOOM, clamp, isBBoxWithinChina } from './geo'
 import type {
   AuthState,
   BasemapCatalog,
@@ -9,9 +10,9 @@ import type {
   LoggingState,
   WorkbenchMeta,
 } from './types'
-import { defaultPackName, isRunningStatus, localDateStamp } from './util'
+import { defaultPackName, isRunningStatus } from './util'
 
-const DRAFT_KEY = 'uomcap.draft.v1'
+const DRAFT_KEY = 'uomcap.draft.v2'
 
 export interface Toast {
   id: number
@@ -22,11 +23,10 @@ export interface Toast {
 export function makeDefaultDraft(): DraftState {
   return {
     bbox: null,
-    view: { center: [112.94, 28.22], zoom: 8 },
+    view: { center: [104.2, 35.9], zoom: 4.2 },
     providerId: 'tianditu-vector',
     format: 'drone-pack',
     name: defaultPackName(),
-    version: localDateStamp(),
     keepWorkspace: true,
     destinationId: 'default',
     zooms: [3, 15],
@@ -43,20 +43,24 @@ function loadDraft(): DraftState {
     if (!raw) return base
     const parsed = JSON.parse(raw) as Partial<DraftState>
     const draft: DraftState = { ...base, ...parsed }
+    if (!draft.name || /^UOM适飞空域-\d{4}-\d{2}-\d{2}$/.test(draft.name)) draft.name = base.name
     if (draft.view && Array.isArray(draft.view.center) && draft.view.center.length === 2) {
       const [lng, lat] = draft.view.center.map(Number)
-      if (Number.isFinite(lng) && Number.isFinite(lat) && lng >= -180 && lng <= 180 && lat >= -85 && lat <= 85) {
-        draft.view.center = [lng, lat]
+      if (Number.isFinite(lng) && Number.isFinite(lat)) {
+        draft.view.center = [
+          clamp(lng, CHINA_BOUNDS.minLng, CHINA_BOUNDS.maxLng),
+          clamp(lat, CHINA_BOUNDS.minLat, CHINA_BOUNDS.maxLat),
+        ]
       } else {
         draft.view.center = [...base.view.center]
       }
     } else {
       draft.view = { ...base.view }
     }
-    draft.view.zoom = Math.min(18, Math.max(2, Number(draft.view.zoom) || base.view.zoom))
+    draft.view.zoom = Math.min(18, Math.max(MIN_MAP_ZOOM, Number(draft.view.zoom) || base.view.zoom))
     if (draft.bbox) {
       const values = [draft.bbox.minLng, draft.bbox.minLat, draft.bbox.maxLng, draft.bbox.maxLat].map(Number)
-      if (values.every(Number.isFinite) && values[0] < values[2] && values[1] < values[3]) {
+      if (values.every(Number.isFinite) && values[0] < values[2] && values[1] < values[3] && isBBoxWithinChina({ minLng: values[0], minLat: values[1], maxLng: values[2], maxLat: values[3] })) {
         draft.bbox = { minLng: values[0], minLat: values[1], maxLng: values[2], maxLat: values[3] }
       } else {
         draft.bbox = null
@@ -282,7 +286,6 @@ export function continueAnotherArea(): void {
   app.currentJobId = null
   app.draft.bbox = null
   app.draft.name = defaultPackName()
-  app.draft.version = localDateStamp()
   app.step = 1
 }
 

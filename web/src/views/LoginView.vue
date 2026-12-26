@@ -282,30 +282,8 @@ async function logoutFromPanel(): Promise<void> {
     <main class="relative z-10 flex flex-1 items-center px-5 pb-12 pt-4 sm:px-8 lg:px-12">
       <div class="mx-auto grid w-full max-w-6xl items-center gap-10 lg:grid-cols-[minmax(0,1.05fr)_minmax(420px,0.86fr)] lg:gap-20">
         <section class="hidden lg:block">
-          <div class="mb-6 inline-flex items-center gap-2 rounded-full border border-brand/20 bg-brand-soft px-3 py-1.5 text-xs font-semibold text-brand-strong">
-            <AppIcon name="shield" :size="15" />
-            本机工作台 · 不上传凭据
-          </div>
-          <h1 class="max-w-xl text-[44px] font-semibold leading-[1.13] tracking-[-0.04em] text-ink">
-            把空域请求，<br />变成一份可以核对的离线包。
-          </h1>
-          <p class="mt-6 max-w-lg text-base leading-8 text-muted">
-            先登录 UOM，再框选范围、选择输出、实时查看抓取与校验。工作数据只留在当前电脑。
-          </p>
-          <div class="mt-9 grid max-w-lg grid-cols-3 gap-3">
-            <div class="rounded-xl border border-line bg-surface/70 px-4 py-3.5">
-              <div class="text-xl font-semibold text-ink">01</div>
-              <div class="mt-1 text-xs leading-5 text-muted">登录并验证会话</div>
-            </div>
-            <div class="rounded-xl border border-line bg-surface/70 px-4 py-3.5">
-              <div class="text-xl font-semibold text-ink">02</div>
-              <div class="mt-1 text-xs leading-5 text-muted">框选范围与输出</div>
-            </div>
-            <div class="rounded-xl border border-line bg-surface/70 px-4 py-3.5">
-              <div class="text-xl font-semibold text-ink">03</div>
-              <div class="mt-1 text-xs leading-5 text-muted">抓取、生成、校验</div>
-            </div>
-          </div>
+          <h1 class="max-w-xl text-[44px] font-semibold leading-[1.15] tracking-[-0.04em] text-ink">UOM 空域工作台</h1>
+          <p class="mt-5 max-w-md text-base leading-8 text-muted">登录后框选范围、抓取空域并生成 Drone Scanner 离线包。</p>
         </section>
 
         <section class="mx-auto w-full max-w-[500px]">
@@ -351,7 +329,6 @@ async function logoutFromPanel(): Promise<void> {
                   <AppIcon name="shield" :size="22" />
                 </span>
                 <h2 class="mt-4 text-2xl font-semibold tracking-[-0.02em] text-ink">登录 UOM</h2>
-                <p class="mt-1.5 text-sm leading-6 text-muted">使用手机号与短信验证码登录。凭据只保存在本机。</p>
               </div>
 
               <div v-if="app.auth?.notice === 'SESSION_EXPIRED' && !generalError" class="mb-5 rounded-lg border border-warning/25 bg-warning-soft px-3 py-2.5 text-sm text-warning" role="status">
@@ -383,7 +360,7 @@ async function logoutFromPanel(): Promise<void> {
                 </div>
 
                 <div>
-                  <label for="login-captcha" class="field-label">图形验证码</label>
+                  <label for="login-captcha" class="field-label">图形验证码（不区分大小写）</label>
                   <div class="flex items-stretch gap-2.5">
                     <input
                       id="login-captcha"
@@ -420,7 +397,6 @@ async function logoutFromPanel(): Promise<void> {
                     <p v-if="errors.captcha" id="login-captcha-error" class="field-error !mt-0" role="alert">
                       <AppIcon name="alert" :size="14" class="mt-0.5" />{{ errors.captcha }}
                     </p>
-                    <span v-else class="field-hint !mt-0">不区分大小写，点击图片换一张</span>
                     <button
                       type="button"
                       class="ml-auto text-xs font-medium text-brand-strong hover:underline disabled:opacity-50"
@@ -484,9 +460,7 @@ async function logoutFromPanel(): Promise<void> {
               <p v-if="stageText" class="mt-3 text-center text-xs text-muted" role="status" aria-live="polite">{{ stageText }}</p>
             </form>
           </div>
-          <p class="mt-4 text-center text-xs leading-5 text-muted">
-            会话和地图 token 仅保存在本机数据目录，不下发到浏览器。
-          </p>
+          <p class="mt-4 text-center text-xs text-muted">凭据仅保存在本机</p>
         </section>
       </div>
     </main>
