@@ -34,7 +34,7 @@ function pick(job: JobRecord): void {
 <template>
   <Teleport to="body">
     <div v-if="app.historyOpen" class="fixed inset-0 z-50 flex justify-start" role="dialog" aria-modal="true" aria-labelledby="history-title">
-      <button type="button" class="drawer-backdrop absolute inset-0 bg-ink/25 backdrop-blur-[2px]" aria-label="关闭任务记录" @click="app.historyOpen = false" />
+      <button type="button" class="drawer-backdrop absolute inset-0 bg-black/40 backdrop-blur-[2px]" aria-label="关闭任务记录" @click="app.historyOpen = false" />
       <aside class="drawer-panel relative flex h-full w-full max-w-[480px] flex-col border-r border-line bg-surface shadow-2xl">
         <header class="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
           <h2 id="history-title" class="text-base font-semibold text-ink">任务记录</h2>

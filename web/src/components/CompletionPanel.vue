@@ -61,7 +61,7 @@ async function signOut(): Promise<void> {
   <section class="card view-enter overflow-hidden" aria-labelledby="completion-title">
     <div class="border-b px-5 py-4" :class="empty ? 'border-warning/20 bg-warning-soft/60' : 'border-success/20 bg-success-soft/65'">
       <div class="flex items-center gap-3">
-        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" :class="empty ? 'bg-warning text-white' : 'bg-success text-white'">
+        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" :class="empty ? 'bg-warning text-on-status' : 'bg-success text-on-status'">
           <AppIcon :name="empty ? 'info' : 'check'" :size="19" />
         </span>
         <div class="min-w-0 flex-1">

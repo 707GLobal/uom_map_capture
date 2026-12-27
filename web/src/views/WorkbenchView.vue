@@ -16,7 +16,8 @@ import RangePanel from '../components/RangePanel.vue'
 import OutputPanel from '../components/OutputPanel.vue'
 import JobPanel from '../components/JobPanel.vue'
 import CompletionPanel from '../components/CompletionPanel.vue'
-import LoggingToggle from '../components/LoggingToggle.vue'
+import LoggingControls from '../components/LoggingControls.vue'
+import ThemeToggle from '../components/ThemeToggle.vue'
 import AppIcon from '../components/AppIcon.vue'
 
 let pollTimer: number | null = null
@@ -100,10 +101,8 @@ async function signOut(): Promise<void> {
         <span class="min-w-0 flex-1" />
 
         <div class="flex shrink-0 items-center gap-1 sm:gap-1.5">
-          <LoggingToggle />
-          <button type="button" class="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-surface text-muted transition hover:border-brand/40 hover:bg-brand-soft hover:text-brand-strong" aria-label="日志与诊断" title="日志与诊断" @click="app.diagnosticsOpen = true">
-            <AppIcon name="diagnostics" :size="18" />
-          </button>
+          <ThemeToggle />
+          <LoggingControls />
         </div>
 
         <div class="flex min-w-0 shrink-0 items-center gap-1 rounded-xl border border-line bg-surface-soft p-1">
@@ -129,7 +128,7 @@ async function signOut(): Promise<void> {
 
       <div v-if="interruptedBanner" class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/25 bg-warning-soft px-4 py-3 text-xs leading-5 text-warning" role="status">
         <span class="flex items-start gap-2"><AppIcon name="alert" :size="16" class="mt-0.5" /><span>上次任务已中断，已完成 {{ job?.fetch.done ?? 0 }} / {{ job?.fetch.total || '—' }} root。</span></span>
-        <button type="button" class="rounded-lg border border-current/30 px-2.5 py-1.5 font-semibold hover:bg-white/30" @click="app.step = 3">继续任务</button>
+        <button type="button" class="rounded-lg border border-current/30 px-2.5 py-1.5 font-semibold hover:opacity-80" @click="app.step = 3">继续任务</button>
       </div>
 
       <div class="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(360px,400px)] xl:gap-5">

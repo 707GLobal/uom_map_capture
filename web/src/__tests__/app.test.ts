@@ -7,10 +7,12 @@ import RangePanel from '../components/RangePanel.vue'
 import OutputPanel from '../components/OutputPanel.vue'
 import HistoryDrawer from '../components/HistoryDrawer.vue'
 import DiagnosticsDrawer from '../components/DiagnosticsDrawer.vue'
+import ThemeToggle from '../components/ThemeToggle.vue'
 import { app, makeDefaultDraft } from '../store'
 import { defaultPackName } from '../util'
 import { TILE_SIZE, tileScreenSizeAtZoom } from '../geo'
-import type { AuthState, JobRecord, LoggingState, WorkbenchMeta } from '../types'
+import { initTheme, themeState } from '../theme'
+import type { AuthState, JobRecord, LogEvent, LoggingState, WorkbenchMeta } from '../types'
 
 const csrfToken = 'test-csrf-token'
 
@@ -89,6 +91,7 @@ interface FakeState {
   smsCalls: number
   loginCalls: number
   jobs: JobRecord[]
+  events: LogEvent[]
 }
 
 let fake: FakeState
@@ -159,6 +162,7 @@ beforeEach(() => {
     smsCalls: 0,
     loginCalls: 0,
     jobs: [],
+    events: [],
   }
   localStorage.clear()
   Object.assign(app, {
@@ -179,6 +183,8 @@ beforeEach(() => {
     loggingBusy: false,
   })
   installCanvasStubs()
+  localStorage.removeItem('uomcap.theme')
+  initTheme()
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const pathname = new URL(raw, 'http://localhost').pathname
@@ -192,7 +198,7 @@ beforeEach(() => {
     }
     if (pathname === '/api/v1/auth/state') return json(fake.auth)
     if (pathname === '/api/v1/logging' && method === 'GET') return json(fake.logging)
-    if (pathname === '/api/v1/logging/events') return json({ events: [] })
+    if (pathname === '/api/v1/logging/events') return json({ events: fake.events })
     if (pathname === '/api/v1/logging' && method === 'PUT') {
       fake.logging = {
         ...fake.logging,
@@ -272,6 +278,8 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
+  localStorage.clear()
+  initTheme()
 })
 
 const mountedApps = new Set<ReturnType<typeof createApp>>()
@@ -314,6 +322,34 @@ describe('独占登录与错误反馈', () => {
     await waitFor(() => document.querySelector('[role="switch"]')?.getAttribute('aria-checked') === 'true')
     expect(fake.logging.enabled).toBe(true)
     expect(document.body.textContent).toContain('已记录')
+    vm.unmount()
+  })
+
+  it('登录前也能打开日志与诊断，入口和记录开关放在同一组', async () => {
+    const vm = mount(App)
+    await waitFor(() => document.querySelector('img[alt="图形验证码"]') !== null)
+    const group = document.querySelector('[role="group"][aria-label="日志记录与诊断"]') as HTMLElement
+    expect(group).not.toBeNull()
+    expect(group.querySelector('[role="switch"]')).not.toBeNull()
+    const button = group.querySelector('button[aria-label="日志与诊断"]') as HTMLButtonElement
+    expect(button).not.toBeNull()
+    button.click()
+    await waitFor(() => document.querySelector('[role="dialog"][aria-labelledby="diagnostics-title"]') !== null)
+    expect(document.body.textContent).toContain('日志与诊断')
+    expect(document.body.textContent).toContain('诊断与分享')
+    vm.unmount()
+  })
+
+  it('登录过期提示在重新发送短信后不再出现', async () => {
+    fake.auth = { ...missingAuth(), sessionStatus: 'expired', notice: 'SESSION_EXPIRED' }
+    const vm = mount(App)
+    await waitFor(() => document.querySelector('img[alt="图形验证码"]') !== null)
+    expect(document.body.textContent).toContain('登录已过期，请重新登录')
+    setInput(document.querySelector('#login-phone') as HTMLInputElement, '13800138000')
+    setInput(document.querySelector('#login-captcha') as HTMLInputElement, 'ABCD')
+    buttonByText(document, '发送短信').click()
+    await waitFor(() => document.body.textContent?.includes('短信已发送') === true)
+    expect(document.body.textContent).not.toContain('登录已过期，请重新登录')
     vm.unmount()
   })
 
@@ -607,8 +643,9 @@ describe('范围提示、展开控件与命名', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
     expect([...trigger.querySelectorAll('path')].map((path) => path.getAttribute('d'))).toContain('m5 9 7 7 7-7')
     expect(panel.classList.contains('is-open')).toBe(false)
+    expect(panel.style.height).toBe('0px')
     trigger.click()
-    await nextTick()
+    await waitFor(() => panel.style.height === 'auto')
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
     expect(panel.classList.contains('is-open')).toBe(true)
     expect(document.body.textContent).toContain('每秒请求数')
@@ -616,6 +653,9 @@ describe('范围提示、展开控件与命名', () => {
     expect(document.body.textContent).toContain('单张瓦片边长')
     expect(document.body.textContent).toContain('Zoom 为导出瓦片级别范围')
     expect(document.body.textContent).not.toContain('版本号')
+    trigger.click()
+    await waitFor(() => panel.style.height === '0px')
+    expect(panel.classList.contains('is-open')).toBe(false)
     vm.unmount()
   })
 
@@ -630,15 +670,20 @@ describe('范围提示、展开控件与命名', () => {
     vm.unmount()
     document.body.innerHTML = ''
 
-    app.logging = {
+    const enabledState = {
       ...loggingState(),
       enabled: true,
       updatedAt: new Date().toISOString(),
       currentFile: 'uom-test.jsonl',
+      files: [{ name: 'uom-test.jsonl', bytes: 2048, mtimeMs: Date.now(), active: true }],
     }
-    app.diagnosticsOpen = true
+    fake.logging = enabledState
+    app.logging = enabledState
+    app.diagnosticsOpen = false
     vm = mount(DiagnosticsDrawer)
     await nextTick()
+    app.diagnosticsOpen = true
+    await waitFor(() => document.body.textContent?.includes('uom-test.jsonl') === true)
     dialog = document.querySelector('[role="dialog"]') as HTMLElement
     expect(dialog.className).toContain('justify-start')
     expect(dialog.querySelector('aside')?.classList.contains('drawer-panel')).toBe(true)
@@ -656,6 +701,111 @@ describe('范围提示、展开控件与命名', () => {
     await nextTick()
     expect(eventsTrigger.getAttribute('aria-expanded')).toBe('true')
     expect(eventsPanel.classList.contains('is-open')).toBe(true)
+    const filesTrigger = document.querySelector('button[aria-controls="diagnostics-files"]') as HTMLButtonElement
+    const filesPanel = document.querySelector('#diagnostics-files') as HTMLElement
+    expect(filesTrigger.getAttribute('aria-expanded')).toBe('false')
+    expect(filesPanel.classList.contains('is-open')).toBe(false)
+    expect(filesTrigger.querySelector('path')?.getAttribute('d')).toBe('m5 9 7 7 7-7')
+    expect(document.body.textContent).toContain('1 个')
+    filesTrigger.click()
+    await waitFor(() => filesPanel.style.height === 'auto')
+    expect(filesTrigger.getAttribute('aria-expanded')).toBe('true')
+    expect(filesPanel.classList.contains('is-open')).toBe(true)
+    expect(filesPanel.textContent).toContain('uom-test.jsonl')
+    vm.unmount()
+  })
+
+  it('主题默认跟随系统，手动切换后持久化', async () => {
+    const original = window.matchMedia
+    const stub = (query: string): MediaQueryList => ({
+      matches: query.includes('prefers-color-scheme: dark'),
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => true,
+    })
+    try {
+      window.matchMedia = vi.fn(stub) as unknown as typeof window.matchMedia
+      localStorage.removeItem('uomcap.theme')
+      initTheme()
+      expect(themeState.resolved).toBe('dark')
+      expect(document.documentElement.dataset.theme).toBe('dark')
+      const vm = mount(ThemeToggle)
+      await nextTick()
+      const button = document.querySelector('button[aria-label="切换到日间模式"]') as HTMLButtonElement
+      expect(button).not.toBeNull()
+      button.click()
+      await nextTick()
+      expect(themeState.resolved).toBe('light')
+      expect(document.documentElement.dataset.theme).toBe('light')
+      expect(localStorage.getItem('uomcap.theme')).toBe('light')
+      expect(document.querySelector('button[aria-label="切换到夜间模式"]')).not.toBeNull()
+      vm.unmount()
+      initTheme()
+      expect(themeState.resolved).toBe('light')
+    } finally {
+      window.matchMedia = original
+      localStorage.removeItem('uomcap.theme')
+      initTheme()
+    }
+  })
+
+  it('日志刷新保留已展开事件的节点，清理入口会自动展开原始日志列表', async () => {
+    const baseEvent: LogEvent = {
+      ts: '2026-12-27T04:00:00.000Z',
+      schemaVersion: 1,
+      level: 'INFO',
+      runId: 'run-test',
+      flowId: null,
+      jobId: 'job-a',
+      scope: 'crawl',
+      event: 'root.started',
+      result: 'started',
+      errorCode: null,
+      elapsedMs: 12,
+    }
+    const first = { ...baseEvent }
+    fake.events = [first]
+    const enabledState = {
+      ...loggingState(),
+      enabled: true,
+      updatedAt: new Date().toISOString(),
+      currentFile: 'uom-test.jsonl',
+      files: [{ name: 'uom-test.jsonl', bytes: 2048, mtimeMs: Date.now(), active: true }],
+    }
+    fake.logging = enabledState
+    app.logging = enabledState
+    app.diagnosticsOpen = false
+    const vm = mount(DiagnosticsDrawer)
+    await nextTick()
+    app.diagnosticsOpen = true
+    await waitFor(() => document.body.textContent?.includes('root.started') === true)
+
+    const eventsTrigger = document.querySelector('button[aria-controls="diagnostics-events"]') as HTMLButtonElement
+    eventsTrigger.click()
+    await waitFor(() => document.querySelector('#diagnostics-events')?.classList.contains('is-open') === true)
+    const article = document.querySelector('article') as HTMLElement
+    expect(article.textContent).toContain('root.started')
+    const details = buttonByText(article, '详情')
+    details.click()
+    await waitFor(() => details.getAttribute('aria-expanded') === 'true')
+
+    fake.events = [first, { ...baseEvent, ts: '2026-12-27T04:00:01.000Z', scope: 'job', event: 'job.created', result: 'created', elapsedMs: null }]
+    buttonByText(document, '刷新').click()
+    await waitFor(() => document.querySelectorAll('article').length === 2)
+    const articles = [...document.querySelectorAll('article')]
+    expect(articles[1]).toBe(article)
+    expect(buttonByText(article, '详情').getAttribute('aria-expanded')).toBe('true')
+
+    const filesTrigger = document.querySelector('button[aria-controls="diagnostics-files"]') as HTMLButtonElement
+    expect(filesTrigger.getAttribute('aria-expanded')).toBe('false')
+    buttonByText(document, '清理日志').click()
+    await waitFor(() => filesTrigger.getAttribute('aria-expanded') === 'true')
+    expect(document.querySelector('#diagnostics-files')?.classList.contains('is-open')).toBe(true)
+    expect(document.body.textContent).toContain('确认清理全部 1 个日志文件')
     vm.unmount()
   })
 })

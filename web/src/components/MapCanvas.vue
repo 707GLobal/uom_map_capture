@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { app, saveTiandituKey } from '../store'
 import { CHINA_BOUNDS, MIN_MAP_ZOOM, clamp, fromDisplay, lngLatToWorld, tileScreenSizeAtZoom, toDisplay, worldToLngLat } from '../geo'
 import type { BasemapProvider, BBox } from '../types'
+import { themeState } from '../theme'
 import AppIcon from './AppIcon.vue'
 
 interface LngLat {
@@ -100,7 +101,7 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  () => [app.draft.bbox, app.draft.view.center[0], app.draft.view.center[1], app.draft.view.zoom, app.draft.providerId],
+  () => [app.draft.bbox, app.draft.view.center[0], app.draft.view.center[1], app.draft.view.zoom, app.draft.providerId, themeState.resolved],
   () => requestDraw(),
   { deep: true },
 )
@@ -220,11 +221,20 @@ function wgsToScreen(point: LngLat): [number, number] {
   return [pointWorld.x - centerWorld.x + cssW / 2, pointWorld.y - centerWorld.y + cssH / 2]
 }
 
+/** 画布不能直接消费 Tailwind 类，读取 CSS 主题变量以跟随日间/夜间切换。 */
+function mapToken(name: string, fallback: string): string {
+  try {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback
+  } catch {
+    return fallback
+  }
+}
+
 function draw(): void {
   if (!ctx) return
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, cssW, cssH)
-  ctx.fillStyle = '#e8eef0'
+  ctx.fillStyle = mapToken('--map-bg', '#e8eef0')
   ctx.fillRect(0, 0, cssW, cssH)
   const current = provider.value
   let loaded = 0
@@ -232,6 +242,8 @@ function draw(): void {
   let pending = 0
   let failed = 0
   if (current?.available && current.layers.length > 0) {
+    // 夜间只压暗栅格底图，经纬网与框选标记仍保持原有对比度。
+    ctx.filter = themeState.resolved === 'dark' ? 'brightness(0.78) saturate(0.88)' : 'none'
     const zoom = app.draft.view.zoom
     const tileZ = clamp(Math.round(zoom), current.minZoom, current.maxZoom)
     const n = 2 ** tileZ
@@ -268,6 +280,7 @@ function draw(): void {
         }
       }
     }
+    ctx.filter = 'none'
   }
   visibleStats.loaded = loaded
   visibleStats.pending = pending
@@ -372,9 +385,9 @@ function drawGraticule(): void {
   const steps = [30, 20, 10, 5, 2, 1, 0.5, 0.25, 0.1]
   const step = steps.find((value) => (east - west) / value <= 8) ?? 0.05
   ctx.save()
-  ctx.strokeStyle = 'rgba(83, 108, 121, 0.16)'
+  ctx.strokeStyle = mapToken('--map-grid', 'rgba(83, 108, 121, 0.16)')
   ctx.lineWidth = 1
-  ctx.fillStyle = 'rgba(72, 94, 106, 0.64)'
+  ctx.fillStyle = mapToken('--map-grid-label', 'rgba(72, 94, 106, 0.64)')
   ctx.font = '11px "Inter", "Microsoft YaHei", sans-serif'
   const firstLng = Math.ceil(west / step) * step
   for (let lng = firstLng; lng <= east; lng += step) {
@@ -425,9 +438,9 @@ function drawSelection(): void {
   ctx.lineTo(se[0], se[1])
   ctx.lineTo(sw[0], sw[1])
   ctx.closePath()
-  ctx.fillStyle = 'rgba(27, 107, 115, 0.16)'
+  ctx.fillStyle = mapToken('--map-selection-fill', 'rgba(27, 107, 115, 0.16)')
   ctx.fill()
-  ctx.strokeStyle = '#16656e'
+  ctx.strokeStyle = mapToken('--map-selection-stroke', '#16656e')
   ctx.lineWidth = 2
   ctx.stroke()
   const handles = handlePoints(app.draft.bbox)
@@ -435,9 +448,9 @@ function drawSelection(): void {
     for (const handle of handles) {
       ctx.beginPath()
       ctx.arc(handle.point[0], handle.point[1], 5.5, 0, Math.PI * 2)
-      ctx.fillStyle = '#ffffff'
+      ctx.fillStyle = mapToken('--map-handle-fill', '#ffffff')
       ctx.fill()
-      ctx.strokeStyle = '#16656e'
+      ctx.strokeStyle = mapToken('--map-selection-stroke', '#16656e')
       ctx.lineWidth = 2
       ctx.stroke()
     }
@@ -447,11 +460,11 @@ function drawSelection(): void {
   const textWidth = ctx.measureText(tag).width
   const tagX = clamp(Math.min(nw[0], sw[0]), 8, Math.max(8, cssW - textWidth - 24))
   const tagY = Math.max(12, Math.min(nw[1], ne[1]) - 28)
-  ctx.fillStyle = '#11545c'
+  ctx.fillStyle = mapToken('--map-tag-bg', '#11545c')
   ctx.beginPath()
   ctx.roundRect(tagX, tagY, textWidth + 16, 22, 7)
   ctx.fill()
-  ctx.fillStyle = '#ffffff'
+  ctx.fillStyle = mapToken('--map-tag-text', '#ffffff')
   ctx.fillText(tag, tagX + 8, tagY + 15)
   ctx.restore()
 }
@@ -687,7 +700,7 @@ async function saveKey(): Promise<void> {
 </script>
 
 <template>
-  <div ref="shell" class="map-shell relative w-full overflow-hidden rounded-2xl border border-line bg-[#e8eef0]">
+  <div ref="shell" class="map-shell relative w-full overflow-hidden rounded-2xl border border-line">
     <canvas
       ref="canvas"
       class="absolute inset-0 h-full w-full outline-none"
@@ -820,7 +833,7 @@ async function saveKey(): Promise<void> {
           <button
             v-if="mapStatus === 'partial' || mapStatus === 'error'"
             type="button"
-            class="ml-1 rounded border border-current/30 px-1.5 py-0.5 font-semibold hover:bg-white/40"
+            class="ml-1 rounded border border-current/30 px-1.5 py-0.5 font-semibold hover:opacity-80"
             @click="retryTiles"
           >重试</button>
         </div>
@@ -839,6 +852,7 @@ async function saveKey(): Promise<void> {
 .map-shell {
   height: clamp(560px, calc(100vh - 250px), 780px);
   min-height: 560px;
+  background: var(--map-bg);
 }
 
 @media (max-width: 900px) {

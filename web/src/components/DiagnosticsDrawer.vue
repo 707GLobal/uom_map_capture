@@ -22,6 +22,7 @@ const rawLoading = ref(false)
 const lastBundle = ref<{ name: string; path: string; bytes: number; events: number; downloadUrl: string } | null>(null)
 const expandedEvents = reactive(new Set<string>())
 const eventsOpen = ref(false)
+const rawFilesOpen = ref(false)
 let liveTimer: number | null = null
 
 const jobOptions = computed(() => {
@@ -250,21 +251,42 @@ function shortId(value: string | null): string {
   return value.length > 12 ? `${value.slice(0, 8)}…` : value
 }
 
-function eventKey(event: LogEvent, index: number): string {
-  return `${event.ts}-${index}-${event.event}`
+function stableHash(value: string): string {
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(36)
 }
 
-function toggleEvent(event: LogEvent, index: number): void {
-  const key = eventKey(event, index)
-  if (expandedEvents.has(key)) expandedEvents.delete(key)
-  else expandedEvents.add(key)
+// 自动刷新会替换事件对象；只用时间+下标会让新事件插入时旧行的 key 改变、DOM 被重建。
+// key 由事件内容本身派生，保证新日志插到顶部时已展开的行和节点保持稳定。
+const displayEvents = computed(() => {
+  const occurrences = new Map<string, number>()
+  return [...events.value].reverse().map((event) => {
+    const signature = JSON.stringify(event)
+    const occurrence = occurrences.get(signature) ?? 0
+    occurrences.set(signature, occurrence + 1)
+    return { event, uid: `${stableHash(signature)}-${occurrence}` }
+  })
+})
+
+function toggleEvent(uid: string): void {
+  if (expandedEvents.has(uid)) expandedEvents.delete(uid)
+  else expandedEvents.add(uid)
+}
+
+function askClearLogs(): void {
+  rawFilesOpen.value = true
+  confirmClear.value = true
 }
 </script>
 
 <template>
   <Teleport to="body">
     <div v-if="app.diagnosticsOpen" class="fixed inset-0 z-50 flex justify-start" role="dialog" aria-modal="true" aria-labelledby="diagnostics-title">
-      <button type="button" class="drawer-backdrop absolute inset-0 bg-ink/25 backdrop-blur-[2px]" aria-label="关闭日志与诊断" @click="app.diagnosticsOpen = false" />
+      <button type="button" class="drawer-backdrop absolute inset-0 bg-black/40 backdrop-blur-[2px]" aria-label="关闭日志与诊断" @click="app.diagnosticsOpen = false" />
       <aside class="drawer-panel relative flex h-full w-full max-w-[720px] flex-col border-r border-line bg-surface shadow-2xl">
         <header class="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div>
@@ -321,111 +343,119 @@ function toggleEvent(event: LogEvent, index: number): void {
             <button type="button" class="flex w-full items-center justify-between gap-2 text-left" :aria-expanded="eventsOpen" aria-controls="diagnostics-events" @click="eventsOpen = !eventsOpen">
               <h3 class="section-title">事件</h3>
               <span class="ml-auto text-[11px] text-muted">{{ events.length }} 条</span>
-              <AppIcon name="chevronDown" :size="15" class="text-muted transition-transform duration-200" :class="{ 'rotate-180': eventsOpen }" />
+              <AppIcon name="chevronDown" :size="15" class="text-muted transition-transform duration-300" :class="{ 'rotate-180': eventsOpen }" />
             </button>
             <CollapsePanel id="diagnostics-events" :open="eventsOpen">
               <div class="pt-3">
                 <p class="mb-3 text-[11px] text-muted">直接读取原始日志{{ app.logging?.enabled ? '，每 2 秒自动刷新' : '' }}</p>
                 <div class="flex flex-wrap items-end gap-2.5">
-              <label class="min-w-[190px] flex-1">
-                <span class="field-label !text-xs">筛选</span>
-                <select v-model="identity" class="field-input !min-h-10 !text-xs">
-                  <option value="all">全部登录尝试与抓取任务</option>
-                  <option v-for="[id, name] in jobOptions" :key="id" :value="`job:${id}`">任务 · {{ name }} · {{ shortId(id) }}</option>
-                  <option v-for="id in flowOptions" :key="id" :value="`flow:${id}`">登录尝试 · {{ shortId(id) }}</option>
-                </select>
-              </label>
-              <label class="w-[138px]">
-                <span class="field-label !text-xs">级别</span>
-                <select v-model="level" class="field-input !min-h-10 !text-xs">
-                  <option value="ALL">全部级别</option>
-                  <option value="ERROR">仅 ERROR</option>
-                  <option value="WARN">仅 WARN</option>
-                  <option value="INFO">仅 INFO</option>
-                  <option value="DEBUG">仅 DEBUG</option>
-                </select>
-              </label>
-              <button type="button" class="btn-secondary !min-h-10 !px-3 !py-2 !text-xs" :disabled="loading" @click="refreshAll">
-                <span v-if="loading" class="spinner" aria-hidden="true" /><AppIcon v-else name="refresh" :size="15" />刷新
-              </button>
+                  <label class="min-w-[190px] flex-1">
+                    <span class="field-label !text-xs">筛选</span>
+                    <select v-model="identity" class="field-input !min-h-10 !text-xs">
+                      <option value="all">全部登录尝试与抓取任务</option>
+                      <option v-for="[id, name] in jobOptions" :key="id" :value="`job:${id}`">任务 · {{ name }} · {{ shortId(id) }}</option>
+                      <option v-for="id in flowOptions" :key="id" :value="`flow:${id}`">登录尝试 · {{ shortId(id) }}</option>
+                    </select>
+                  </label>
+                  <label class="w-[138px]">
+                    <span class="field-label !text-xs">级别</span>
+                    <select v-model="level" class="field-input !min-h-10 !text-xs">
+                      <option value="ALL">全部级别</option>
+                      <option value="ERROR">仅 ERROR</option>
+                      <option value="WARN">仅 WARN</option>
+                      <option value="INFO">仅 INFO</option>
+                      <option value="DEBUG">仅 DEBUG</option>
+                    </select>
+                  </label>
+                  <button type="button" class="btn-secondary !min-h-10 !px-3 !py-2 !text-xs" :disabled="loading" @click="refreshAll">
+                    <span v-if="loading" class="spinner" aria-hidden="true" /><AppIcon v-else name="refresh" :size="15" />刷新
+                  </button>
                 </div>
                 <div v-if="!events.length" class="mt-3 rounded-xl border border-dashed border-line bg-surface-soft px-4 py-8 text-center text-xs leading-6 text-muted">
-              {{ app.logging?.enabled ? '暂无事件' : '日志已关闭，暂无新增事件' }}
+                  {{ app.logging?.enabled ? '暂无事件' : '日志已关闭，暂无新增事件' }}
                 </div>
                 <div v-else class="mt-3 space-y-2">
-              <article v-for="(event, index) in [...events].reverse()" :key="`${event.ts}-${index}`" class="rounded-xl border border-line bg-surface">
-                <div class="flex items-start gap-2.5 px-3 py-2.5">
-                  <span :class="levelClass[event.level] ?? 'badge-neutral'" class="mt-0.5 !min-w-[48px] justify-center !px-1.5 !py-0.5 !text-[10px]">{{ event.level }}</span>
-                  <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                      <div class="mono text-[11px] font-semibold leading-5 text-ink">{{ event.scope }}.<span class="text-brand-strong">{{ event.event }}</span></div>
-                      <div class="mono shrink-0 text-[10px] text-muted">{{ formatDateTime(event.ts) }}<template v-if="event.elapsedMs !== null"> · {{ event.elapsedMs }} ms</template></div>
+                  <article v-for="({ event, uid }) in displayEvents" :key="uid" class="rounded-xl border border-line bg-surface">
+                    <div class="flex items-start gap-2.5 px-3 py-2.5">
+                      <span :class="levelClass[event.level] ?? 'badge-neutral'" class="mt-0.5 !min-w-[48px] justify-center !px-1.5 !py-0.5 !text-[10px]">{{ event.level }}</span>
+                      <div class="min-w-0 flex-1">
+                        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                          <div class="mono text-[11px] font-semibold leading-5 text-ink">{{ event.scope }}.<span class="text-brand-strong">{{ event.event }}</span></div>
+                          <div class="mono shrink-0 text-[10px] text-muted">{{ formatDateTime(event.ts) }}<template v-if="event.elapsedMs !== null"> · {{ event.elapsedMs }} ms</template></div>
+                        </div>
+                        <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-muted">
+                          <span v-if="event.result">结果：{{ event.result }}</span>
+                          <span v-if="event.errorCode" class="font-semibold text-danger">错误码：{{ event.errorCode }}</span>
+                          <span v-if="event.jobId">jobId {{ shortId(event.jobId) }}</span>
+                          <span v-if="event.flowId">flowId {{ shortId(event.flowId) }}</span>
+                          <span>runId {{ shortId(event.runId) }}</span>
+                        </div>
+                        <div class="mt-1.5">
+                          <button type="button" class="flex items-center gap-1 text-[11px] font-medium text-brand-strong" :aria-expanded="expandedEvents.has(uid)" @click="toggleEvent(uid)">
+                            详情
+                            <AppIcon name="chevronDown" :size="13" class="transition-transform duration-300" :class="{ 'rotate-180': expandedEvents.has(uid) }" />
+                          </button>
+                          <CollapsePanel :open="expandedEvents.has(uid)">
+                            <pre class="mono mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-soft p-2.5 text-[10px] leading-4 text-muted">{{ eventDetail(event) }}</pre>
+                          </CollapsePanel>
+                        </div>
+                      </div>
                     </div>
-                    <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-muted">
-                      <span v-if="event.result">结果：{{ event.result }}</span>
-                      <span v-if="event.errorCode" class="font-semibold text-danger">错误码：{{ event.errorCode }}</span>
-                      <span v-if="event.jobId">jobId {{ shortId(event.jobId) }}</span>
-                      <span v-if="event.flowId">flowId {{ shortId(event.flowId) }}</span>
-                      <span>runId {{ shortId(event.runId) }}</span>
-                    </div>
-                    <div class="mt-1.5">
-                      <button type="button" class="flex items-center gap-1 text-[11px] font-medium text-brand-strong" :aria-expanded="expandedEvents.has(eventKey(event, index))" @click="toggleEvent(event, index)">
-                        详情
-                        <AppIcon name="chevronDown" :size="13" class="transition-transform duration-200" :class="{ 'rotate-180': expandedEvents.has(eventKey(event, index)) }" />
-                      </button>
-                      <CollapsePanel :open="expandedEvents.has(eventKey(event, index))">
-                        <pre class="mono mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-soft p-2.5 text-[10px] leading-4 text-muted">{{ eventDetail(event) }}</pre>
-                      </CollapsePanel>
-                    </div>
-                  </div>
-                </div>
-              </article>
+                  </article>
                 </div>
               </div>
             </CollapsePanel>
           </section>
 
           <section class="border-t border-line px-5 py-4">
-            <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h3 class="section-title">原始日志文件</h3>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button type="button" class="flex min-w-0 flex-1 items-center gap-2 py-1 text-left" :aria-expanded="rawFilesOpen" aria-controls="diagnostics-files" @click="rawFilesOpen = !rawFilesOpen">
+                <h3 class="section-title">原始日志文件</h3>
+                <span class="text-[11px] text-muted">{{ files.length }} 个</span>
+                <AppIcon name="chevronDown" :size="15" class="text-muted transition-transform duration-300" :class="{ 'rotate-180': rawFilesOpen }" />
+              </button>
               <div class="flex items-center gap-1">
                 <button type="button" class="btn-ghost !min-h-9 !px-2.5 !py-1.5 !text-xs" @click="revealLogs">
                   <AppIcon name="folder" :size="14" />打开日志目录
                 </button>
-                <button v-if="!confirmClear" type="button" class="btn-ghost !min-h-9 !px-2.5 !py-1.5 !text-xs !text-danger" :disabled="!files.length || busyAction === 'clear'" @click="confirmClear = true">
+                <button v-if="!confirmClear" type="button" class="btn-ghost !min-h-9 !px-2.5 !py-1.5 !text-xs !text-danger" :disabled="!files.length || busyAction === 'clear'" @click="askClearLogs">
                   <AppIcon name="trash" :size="14" />清理日志…
                 </button>
               </div>
             </div>
-            <div v-if="confirmClear" class="mb-3 rounded-xl border border-danger/25 bg-danger-soft px-3.5 py-3 text-xs leading-5 text-danger" role="alertdialog" aria-label="确认清理日志">
-              <div class="font-semibold">确认清理全部 {{ files.length }} 个日志文件？</div>
-              <p class="mt-1 opacity-85">清理后不可恢复；正在写入的日志会先轮转。</p>
-              <div class="mt-2.5 flex gap-2">
-                <button type="button" class="btn-danger !min-h-9 !px-3 !py-1.5 !text-xs" :disabled="busyAction === 'clear'" @click="clearLogs">
-                  <span v-if="busyAction === 'clear'" class="spinner" aria-hidden="true" />确认清理
-                </button>
-                <button type="button" class="btn-secondary !min-h-9 !px-3 !py-1.5 !text-xs" @click="confirmClear = false">取消</button>
+            <CollapsePanel id="diagnostics-files" :open="rawFilesOpen">
+              <div class="pt-3">
+                <div v-if="confirmClear" class="mb-3 rounded-xl border border-danger/25 bg-danger-soft px-3.5 py-3 text-xs leading-5 text-danger" role="alertdialog" aria-label="确认清理日志">
+                  <div class="font-semibold">确认清理全部 {{ files.length }} 个日志文件？</div>
+                  <p class="mt-1 opacity-85">清理后不可恢复；正在写入的日志会先轮转。</p>
+                  <div class="mt-2.5 flex gap-2">
+                    <button type="button" class="btn-danger !min-h-9 !px-3 !py-1.5 !text-xs" :disabled="busyAction === 'clear'" @click="clearLogs">
+                      <span v-if="busyAction === 'clear'" class="spinner" aria-hidden="true" />确认清理
+                    </button>
+                    <button type="button" class="btn-secondary !min-h-9 !px-3 !py-1.5 !text-xs" @click="confirmClear = false">取消</button>
+                  </div>
+                </div>
+                <div v-if="!files.length" class="rounded-xl border border-dashed border-line px-4 py-5 text-center text-xs text-muted">暂无日志文件</div>
+                <div v-else class="divide-y divide-line overflow-hidden rounded-xl border border-line">
+                  <button
+                    v-for="file in files"
+                    :key="file.name"
+                    type="button"
+                    class="flex w-full items-center gap-3 px-3 py-2.5 text-left transition hover:bg-brand-soft/35"
+                    @click="openRaw(file)"
+                  >
+                    <AppIcon name="file" :size="16" class="text-muted" />
+                    <span class="mono min-w-0 flex-1 truncate text-[11px] text-ink">{{ file.name }}</span>
+                    <span v-if="file.active" class="badge-success !py-0.5">写入中</span>
+                    <span class="shrink-0 text-[10px] text-muted">{{ formatBytes(file.bytes) }} · {{ formatDateTime(file.mtimeMs) }}</span>
+                  </button>
+                </div>
               </div>
-            </div>
-            <div v-if="!files.length" class="rounded-xl border border-dashed border-line px-4 py-5 text-center text-xs text-muted">暂无日志文件</div>
-            <div v-else class="divide-y divide-line overflow-hidden rounded-xl border border-line">
-              <button
-                v-for="file in files"
-                :key="file.name"
-                type="button"
-                class="flex w-full items-center gap-3 px-3 py-2.5 text-left transition hover:bg-brand-soft/35"
-                @click="openRaw(file)"
-              >
-                <AppIcon name="file" :size="16" class="text-muted" />
-                <span class="mono min-w-0 flex-1 truncate text-[11px] text-ink">{{ file.name }}</span>
-                <span v-if="file.active" class="badge-success !py-0.5">写入中</span>
-                <span class="shrink-0 text-[10px] text-muted">{{ formatBytes(file.bytes) }} · {{ formatDateTime(file.mtimeMs) }}</span>
-              </button>
-            </div>
+            </CollapsePanel>
           </section>
         </div>
 
-        <div v-if="selectedRawName" class="absolute inset-0 z-10 flex flex-col bg-ink/30 backdrop-blur-[2px]">
+        <div v-if="selectedRawName" class="absolute inset-0 z-10 flex flex-col bg-black/45 backdrop-blur-[2px]">
           <section class="view-enter m-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl" role="dialog" aria-modal="true" aria-label="原始日志查看器">
             <header class="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
               <div class="min-w-0">

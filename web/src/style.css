@@ -9,6 +9,7 @@
   --color-line: #dce3e8;
   --color-line-strong: #c2ced6;
   --color-brand: #1b6b73;
+  --color-brand-hover: #11545c;
   --color-brand-strong: #11545c;
   --color-brand-soft: #e2f1f0;
   --color-success: #18794e;
@@ -17,8 +18,203 @@
   --color-warning-soft: #fff3d8;
   --color-danger: #b42318;
   --color-danger-soft: #fdebe9;
+  --color-on-status: #ffffff;
   --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
   --shadow-card: 0 1px 2px rgb(23 33 43 / 0.04), 0 8px 28px rgb(23 33 43 / 0.035);
+}
+
+:root {
+  color-scheme: light;
+  --selection-bg: #c9e5e3;
+  --map-bg: #e8eef0;
+  --map-grid: rgba(83, 108, 121, 0.16);
+  --map-grid-label: rgba(72, 94, 106, 0.64);
+  --map-selection-fill: rgba(27, 107, 115, 0.16);
+  --map-selection-stroke: #16656e;
+  --map-handle-fill: #ffffff;
+  --map-tag-bg: #11545c;
+  --map-tag-text: #ffffff;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --color-canvas: #0b1216;
+  --color-surface: #131d24;
+  --color-surface-soft: #18252c;
+  --color-ink: #e7eff3;
+  --color-muted: #93a8b4;
+  --color-line: #273841;
+  --color-line-strong: #3c515c;
+  --color-brand: #1b7b84;
+  --color-brand-hover: #166a72;
+  --color-brand-strong: #7ed3da;
+  --color-brand-soft: #14343a;
+  --color-success: #57c894;
+  --color-success-soft: #123326;
+  --color-warning: #f3ba62;
+  --color-warning-soft: #3a2a12;
+  --color-danger: #f39088;
+  --color-danger-soft: #3b1c1e;
+  --color-on-status: #071215;
+  --selection-bg: #1a4a55;
+  --map-bg: #132129;
+  --map-grid: rgba(153, 190, 202, 0.13);
+  --map-grid-label: rgba(183, 208, 217, 0.72);
+  --map-selection-fill: rgba(79, 184, 193, 0.18);
+  --map-selection-stroke: #5ac6cf;
+  --map-handle-fill: #effafa;
+  --map-tag-bg: #17646c;
+  --map-tag-text: #ffffff;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.24), 0 10px 30px rgb(0 0 0 / 0.18);
+}
+
+/*
+ * Tailwind 会把带透明度的语义色（如 bg-surface/92）编译成静态十六进制值，
+ * 因此深色主题需要重新用变量合成透明度；新增此类颜色修饰时同步补到下面。
+ */
+html[data-theme="dark"] .bg-brand-soft\/35 {
+  background-color: color-mix(in srgb, var(--color-brand-soft) 35%, transparent);
+}
+html[data-theme="dark"] .bg-brand-soft\/45 {
+  background-color: color-mix(in srgb, var(--color-brand-soft) 45%, transparent);
+}
+html[data-theme="dark"] .bg-brand-soft\/55 {
+  background-color: color-mix(in srgb, var(--color-brand-soft) 55%, transparent);
+}
+html[data-theme="dark"] .bg-brand-soft\/65 {
+  background-color: color-mix(in srgb, var(--color-brand-soft) 65%, transparent);
+}
+html[data-theme="dark"] .bg-brand\/8 {
+  background-color: color-mix(in srgb, var(--color-brand) 8%, transparent);
+}
+html[data-theme="dark"] .bg-danger-soft\/60 {
+  background-color: color-mix(in srgb, var(--color-danger-soft) 60%, transparent);
+}
+html[data-theme="dark"] .bg-danger-soft\/97 {
+  background-color: color-mix(in srgb, var(--color-danger-soft) 97%, transparent);
+}
+html[data-theme="dark"] .bg-success-soft\/65 {
+  background-color: color-mix(in srgb, var(--color-success-soft) 65%, transparent);
+}
+html[data-theme="dark"] .bg-success-soft\/95 {
+  background-color: color-mix(in srgb, var(--color-success-soft) 95%, transparent);
+}
+html[data-theme="dark"] .bg-success-soft\/97 {
+  background-color: color-mix(in srgb, var(--color-success-soft) 97%, transparent);
+}
+html[data-theme="dark"] .bg-surface\/86 {
+  background-color: color-mix(in srgb, var(--color-surface) 86%, transparent);
+}
+html[data-theme="dark"] .bg-surface\/88 {
+  background-color: color-mix(in srgb, var(--color-surface) 88%, transparent);
+}
+html[data-theme="dark"] .bg-surface\/90 {
+  background-color: color-mix(in srgb, var(--color-surface) 90%, transparent);
+}
+html[data-theme="dark"] .bg-surface\/92 {
+  background-color: color-mix(in srgb, var(--color-surface) 92%, transparent);
+}
+html[data-theme="dark"] .bg-surface\/97 {
+  background-color: color-mix(in srgb, var(--color-surface) 97%, transparent);
+}
+html[data-theme="dark"] .bg-warning-soft\/60 {
+  background-color: color-mix(in srgb, var(--color-warning-soft) 60%, transparent);
+}
+html[data-theme="dark"] .bg-warning-soft\/95 {
+  background-color: color-mix(in srgb, var(--color-warning-soft) 95%, transparent);
+}
+html[data-theme="dark"] .bg-warning-soft\/97 {
+  background-color: color-mix(in srgb, var(--color-warning-soft) 97%, transparent);
+}
+html[data-theme="dark"] .bg-warning\/8 {
+  background-color: color-mix(in srgb, var(--color-warning) 8%, transparent);
+}
+html[data-theme="dark"] .border-brand\/15 {
+  border-color: color-mix(in srgb, var(--color-brand) 15%, transparent);
+}
+html[data-theme="dark"] .border-brand\/20 {
+  border-color: color-mix(in srgb, var(--color-brand) 20%, transparent);
+}
+html[data-theme="dark"] .border-brand\/50 {
+  border-color: color-mix(in srgb, var(--color-brand) 50%, transparent);
+}
+html[data-theme="dark"] .border-danger\/20 {
+  border-color: color-mix(in srgb, var(--color-danger) 20%, transparent);
+}
+html[data-theme="dark"] .border-danger\/25 {
+  border-color: color-mix(in srgb, var(--color-danger) 25%, transparent);
+}
+html[data-theme="dark"] .border-line\/80 {
+  border-color: color-mix(in srgb, var(--color-line) 80%, transparent);
+}
+html[data-theme="dark"] .border-line\/85 {
+  border-color: color-mix(in srgb, var(--color-line) 85%, transparent);
+}
+html[data-theme="dark"] .border-success\/20 {
+  border-color: color-mix(in srgb, var(--color-success) 20%, transparent);
+}
+html[data-theme="dark"] .border-success\/25 {
+  border-color: color-mix(in srgb, var(--color-success) 25%, transparent);
+}
+html[data-theme="dark"] .border-warning\/20 {
+  border-color: color-mix(in srgb, var(--color-warning) 20%, transparent);
+}
+html[data-theme="dark"] .border-warning\/25 {
+  border-color: color-mix(in srgb, var(--color-warning) 25%, transparent);
+}
+html[data-theme="dark"] .hover\:bg-brand-soft\/25:hover {
+  background-color: color-mix(in srgb, var(--color-brand-soft) 25%, transparent);
+}
+html[data-theme="dark"] .hover\:bg-brand-soft\/35:hover {
+  background-color: color-mix(in srgb, var(--color-brand-soft) 35%, transparent);
+}
+html[data-theme="dark"] .hover\:border-brand\/30:hover {
+  border-color: color-mix(in srgb, var(--color-brand) 30%, transparent);
+}
+html[data-theme="dark"] .hover\:border-brand\/35:hover {
+  border-color: color-mix(in srgb, var(--color-brand) 35%, transparent);
+}
+html[data-theme="dark"] .hover\:border-brand\/40:hover {
+  border-color: color-mix(in srgb, var(--color-brand) 40%, transparent);
+}
+html[data-theme="dark"] .hover\:border-brand\/45:hover {
+  border-color: color-mix(in srgb, var(--color-brand) 45%, transparent);
+}
+html[data-theme="dark"] .hover\:border-brand\/50:hover {
+  border-color: color-mix(in srgb, var(--color-brand) 50%, transparent);
+}
+html[data-theme="dark"] .btn-danger {
+  border-color: color-mix(in srgb, var(--color-danger) 30%, transparent);
+}
+html[data-theme="dark"] .btn-danger:hover {
+  border-color: color-mix(in srgb, var(--color-danger) 60%, transparent);
+}
+html[data-theme="dark"] .field-input::placeholder {
+  color: color-mix(in srgb, var(--color-muted) 60%, transparent);
+}
+html[data-theme="dark"] .field-input:hover {
+  border-color: color-mix(in srgb, var(--color-muted) 60%, transparent);
+}
+html[data-theme="dark"] .field-input:focus {
+  --tw-ring-color: color-mix(in srgb, var(--color-brand) 24%, transparent);
+}
+html[data-theme="dark"] .field-input-error:focus {
+  --tw-ring-color: color-mix(in srgb, var(--color-danger) 24%, transparent);
+}
+html[data-theme="dark"] .badge-brand {
+  border-color: color-mix(in srgb, var(--color-brand) 20%, transparent);
+}
+html[data-theme="dark"] .badge-success {
+  border-color: color-mix(in srgb, var(--color-success) 20%, transparent);
+}
+html[data-theme="dark"] .badge-warning {
+  border-color: color-mix(in srgb, var(--color-warning) 20%, transparent);
+}
+html[data-theme="dark"] .badge-danger {
+  border-color: color-mix(in srgb, var(--color-danger) 20%, transparent);
+}
+html[data-theme="dark"] .link {
+  text-decoration-color: color-mix(in srgb, var(--color-brand) 35%, transparent);
 }
 
 @layer base {
@@ -37,6 +233,7 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   button,
@@ -54,12 +251,12 @@
   }
 
   :focus-visible {
-    outline: 3px solid rgb(27 107 115 / 0.32);
+    outline: 3px solid color-mix(in srgb, var(--color-brand) 32%, transparent);
     outline-offset: 2px;
   }
 
   ::selection {
-    background: #c9e5e3;
+    background: var(--selection-bg);
   }
 }
 
@@ -69,10 +266,10 @@
     box-shadow: var(--shadow-card);
   }
 
-  /* 让原生表单控件在 Windows Chromium 上保持可读的箭头与边界。 */
   select.field-input,
-  select {
-    color-scheme: light;
+  select,
+  input {
+    color-scheme: inherit;
   }
 
   .btn {
@@ -80,7 +277,7 @@
   }
 
   .btn-primary {
-    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border px-4 py-2 text-sm font-semibold transition-colors duration-200 disabled:opacity-50 border-brand bg-brand text-white hover:bg-brand-strong;
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border px-4 py-2 text-sm font-semibold transition-colors duration-200 disabled:opacity-50 border-brand bg-brand text-white hover:bg-brand-hover;
   }
 
   .btn-secondary {
@@ -198,7 +395,7 @@
 }
 
 .loading-bars {
-  background: linear-gradient(90deg, transparent, rgb(27 107 115 / 0.22), transparent);
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--color-brand) 22%, transparent), transparent);
   background-size: 200% 100%;
   animation: loading-slide 1.3s linear infinite;
 }
@@ -222,6 +419,6 @@
     transition-duration: 0.01ms !important;
   }
   .loading-bars {
-    background: rgb(27 107 115 / 0.1);
+    background: color-mix(in srgb, var(--color-brand) 10%, transparent);
   }
 }

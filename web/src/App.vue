@@ -7,6 +7,9 @@ import ToastStack from './components/ToastStack.vue'
 import HistoryDrawer from './components/HistoryDrawer.vue'
 import DiagnosticsDrawer from './components/DiagnosticsDrawer.vue'
 import AppIcon from './components/AppIcon.vue'
+import { initTheme } from './theme'
+
+initTheme()
 
 const workspaceReady = computed(
   () => Boolean(app.auth?.authenticated && app.auth.mapAuthorization === 'ready'),

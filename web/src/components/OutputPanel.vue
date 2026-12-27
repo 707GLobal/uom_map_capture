@@ -196,14 +196,14 @@ async function start(): Promise<void> {
       <div class="field-label">保留策略</div>
       <div class="grid grid-cols-2 gap-2">
         <label class="flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 transition" :class="app.draft.keepWorkspace ? 'border-brand/50 bg-brand-soft/35' : 'border-line hover:border-brand/30'">
-          <input type="radio" name="retention" class="mt-0.5 accent-[#1b6b73]" :checked="app.draft.keepWorkspace" @change="setKeep(true)" />
+          <input type="radio" name="retention" class="mt-0.5 accent-brand" :checked="app.draft.keepWorkspace" @change="setKeep(true)" />
           <span>
             <span class="block text-xs font-semibold text-ink">工作文件 + 成品</span>
             <span class="mt-0.5 block text-[11px] text-muted">可续传、可重导</span>
           </span>
         </label>
         <label class="flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 transition" :class="!app.draft.keepWorkspace ? 'border-brand/50 bg-brand-soft/35' : 'border-line hover:border-brand/30'">
-          <input type="radio" name="retention" class="mt-0.5 accent-[#1b6b73]" :checked="!app.draft.keepWorkspace" @change="setKeep(false)" />
+          <input type="radio" name="retention" class="mt-0.5 accent-brand" :checked="!app.draft.keepWorkspace" @change="setKeep(false)" />
           <span>
             <span class="block text-xs font-semibold text-ink">仅保存成品</span>
             <span class="mt-0.5 block text-[11px] text-muted">成功后清理工作文件</span>

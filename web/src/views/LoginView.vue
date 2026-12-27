@@ -5,7 +5,8 @@ import { app, logout, notify } from '../store'
 import { isValidPhone } from '../util'
 import type { AuthState } from '../types'
 import AppIcon from '../components/AppIcon.vue'
-import LoggingToggle from '../components/LoggingToggle.vue'
+import LoggingControls from '../components/LoggingControls.vue'
+import ThemeToggle from '../components/ThemeToggle.vue'
 
 const flowId = ref<string | null>(null)
 const phone = ref('')
@@ -22,6 +23,7 @@ const loggingIn = ref(false)
 const loginStage = ref<'' | 'verifying' | 'map'>('')
 const cooldown = ref(0)
 const smsSent = ref(false)
+const sessionExpired = ref(false)
 const successFlash = ref(false)
 const panelBusy = ref(false)
 const submitting = ref(false)
@@ -55,7 +57,7 @@ const stageText = computed(() => {
 
 onMounted(async () => {
   if (app.auth?.notice === 'SESSION_EXPIRED') {
-    generalError.value = '登录已过期，请重新登录'
+    sessionExpired.value = true
   }
   if (!showMapPanel.value) await startFlow()
 })
@@ -138,6 +140,8 @@ async function sendSmsCode(): Promise<void> {
   if (sending.value || cooldown.value > 0 || !flowId.value) return
   generalError.value = ''
   formMessage.value = ''
+  // 用户重新走登录流程后，不再反复展示上一轮会话的过期横幅。
+  sessionExpired.value = false
   if (!validateForSms()) return
   sending.value = true
   try {
@@ -276,7 +280,10 @@ async function logoutFromPanel(): Promise<void> {
         </span>
         <span class="text-sm font-semibold tracking-wide text-ink">UOM 空域工作台</span>
       </div>
-      <LoggingToggle />
+      <div class="flex shrink-0 items-center gap-1.5">
+        <ThemeToggle />
+        <LoggingControls />
+      </div>
     </header>
 
     <main class="relative z-10 flex flex-1 items-center px-5 pb-12 pt-4 sm:px-8 lg:px-12">
@@ -331,7 +338,7 @@ async function logoutFromPanel(): Promise<void> {
                 <h2 class="mt-4 text-2xl font-semibold tracking-[-0.02em] text-ink">登录 UOM</h2>
               </div>
 
-              <div v-if="app.auth?.notice === 'SESSION_EXPIRED' && !generalError" class="mb-5 rounded-lg border border-warning/25 bg-warning-soft px-3 py-2.5 text-sm text-warning" role="status">
+              <div v-if="sessionExpired && !generalError" class="mb-5 rounded-lg border border-warning/25 bg-warning-soft px-3 py-2.5 text-sm text-warning" role="status">
                 登录已过期，请重新登录
               </div>
 
