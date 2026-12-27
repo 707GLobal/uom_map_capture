@@ -10,7 +10,8 @@ import { AppError } from '../core/errors.ts';
 import { encodePng } from '../core/png.ts';
 import { decodeRootRects, GRID_STEP, LAT_STEP } from '../core/geo.ts';
 import type { GridRect } from '../core/geo.ts';
-import { listGridRoots } from '../core/workspace.ts';
+import { getMetadata, listGridRoots } from '../core/workspace.ts';
+import { GRID_VERSION, GRID_VERSION_METADATA_KEY } from '../core/vectorize.ts';
 import { xyzToTmsY } from '../core/bbox.ts';
 import { GridRenderer, TILE_SIZE } from '../render/grid-renderer.ts';
 
@@ -61,6 +62,14 @@ export function exportMbtiles(
   outputPath: string,
   options: ExportMbtilesOptions = {},
 ): ExportResult {
+  const metadata = getMetadata(db);
+  if (metadata['uomcap:source'] === 'uom-wms' && metadata[GRID_VERSION_METADATA_KEY] !== GRID_VERSION) {
+    throw new AppError(
+      'WORKSPACE_GEOMETRY_OUTDATED',
+      '该工作文件由旧版抓取生成，空域位置存在偏差，不能再导出；请重新抓取',
+      { status: 422, stage: 'exporting', retryable: false },
+    );
+  }
   const maxZoom = options.maxZoom ?? 14;
   const renderer = new GridRenderer(db);
   if (renderer.empty) throw new Error('workspace has no grid geometry');

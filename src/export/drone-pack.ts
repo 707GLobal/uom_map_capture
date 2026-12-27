@@ -24,6 +24,8 @@ import {
 import { dirname } from 'node:path';
 import { AppError, safeErrorMessage } from '../core/errors.ts';
 import { wgs84ToGcj02 } from '../core/geo.ts';
+import { GRID_VERSION, GRID_VERSION_METADATA_KEY } from '../core/vectorize.ts';
+import { getMetadata } from '../core/workspace.ts';
 import { tileRangeForBBox, type LngLatBBox } from '../core/bbox.ts';
 import { GridRenderer } from '../render/grid-renderer.ts';
 import { StyledTileRenderer, type TileColor } from '../render/styled-tile.ts';
@@ -96,6 +98,14 @@ const DEFAULT_STYLE: DronePackStyle = {
 };
 
 export function preflightDronePack(db: DatabaseSync, options: DronePackOptions): DronePackPlan {
+  const metadata = getMetadata(db);
+  if (metadata['uomcap:source'] === 'uom-wms' && metadata[GRID_VERSION_METADATA_KEY] !== GRID_VERSION) {
+    throw new AppError(
+      'WORKSPACE_GEOMETRY_OUTDATED',
+      '该工作文件由旧版抓取生成，空域位置存在偏差，不能再导出；请重新抓取',
+      { status: 422, stage: 'exporting', retryable: false },
+    );
+  }
   const renderer = new GridRenderer(db);
   if (renderer.empty) {
     throw new AppError('WORKSPACE_EMPTY', '抓取已完成，但工作文件没有可导出的空域几何', {

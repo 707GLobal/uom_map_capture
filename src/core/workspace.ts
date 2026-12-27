@@ -154,6 +154,19 @@ export function putGridRoot(db: DatabaseSync, root: GridRootRow): void {
   ).run(root.rootX, root.rootY, root.rectangles, root.cellCount);
 }
 
+export function getGridRoot(db: DatabaseSync, rootX: number, rootY: number): GridRootRow | undefined {
+  const row = db
+    .prepare('SELECT root_x, root_y, rectangles, cell_count FROM grid_roots WHERE root_x = ? AND root_y = ?')
+    .get(rootX, rootY) as { root_x: number; root_y: number; rectangles: Uint8Array; cell_count: number } | undefined;
+  if (!row) return undefined;
+  return {
+    rootX: row.root_x,
+    rootY: row.root_y,
+    rectangles: row.rectangles,
+    cellCount: row.cell_count,
+  };
+}
+
 export function listGridRoots(db: DatabaseSync): GridRootRow[] {
   const rows = db
     .prepare('SELECT root_x, root_y, rectangles, cell_count FROM grid_roots ORDER BY root_y, root_x')
@@ -205,6 +218,10 @@ export function listRootChecks(db: DatabaseSync): RootCheckRow[] {
 /** 旧工作文件只有 grid_roots；把其中的几何视作已经成功检查的 root。 */
 export function seedRootChecksFromLegacyGrid(db: DatabaseSync): void {
   if (!tableExists(db, 'root_checks')) return;
+  // 旧文件的 grid_roots 就是 z9 抓取 root；新版抓取的 grid_roots 是等经纬网格块，
+  // 与 root_checks 的 z9 XYZ tile 坐标不是一套编号，已有检查点时绝不能反灌成 tile 记录。
+  const existing = db.prepare('SELECT COUNT(*) AS n FROM root_checks').get() as { n: number };
+  if (existing.n > 0) return;
   db.prepare(
     `INSERT OR IGNORE INTO root_checks(root_x, root_y, status, attempts, updated_at, error_code)
      SELECT root_x, root_y, 'has_data', 1, ?, NULL FROM grid_roots`,

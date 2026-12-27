@@ -7,8 +7,10 @@ import { startTestUom } from './helpers/test-uom.ts'
 import { UomClient } from '../src/fetch/upstream.ts'
 import { CrawlRootError, crawlToWorkspace, type CrawlProgress } from '../src/fetch/crawl.ts'
 import { emptySession, type UomSession } from '../src/fetch/auth.ts'
-import { inspectWorkspace } from '../src/core/workspace.ts'
+import { inspectWorkspace, openWorkspace } from '../src/core/workspace.ts'
 import { tileRangeForBBox, tileToLngLatBBox, type LngLatBBox } from '../src/core/bbox.ts'
+import { workspaceBounds } from '../src/export/mbtiles.ts'
+import { preflightDronePack } from '../src/export/drone-pack.ts'
 import { AppError } from '../src/core/errors.ts'
 
 function cachedSession(): UomSession {
@@ -104,7 +106,8 @@ test('失败的 root 留检查点；续传只重试未完成 root；再次续传
     assert.equal(mock.counters['/map/airspace/wms'], 13)
     const after = inspectWorkspace(output)
     assert.equal(after.state, 'completed')
-    assert.equal(after.gridRoots, 2)
+    // grid_roots 是等经纬网格块（不是 z9 tile）；两个 x 相邻的 tile 在 27°N 附近各跨 3 行块、共享后共 4 个。
+    assert.equal(after.gridRoots, 4)
     assert.equal(after.rootChecks.hasData, 2)
     assert.equal(after.rootChecks.failed, 0)
     assert.equal(after.rootChecks.total, 2)
@@ -307,6 +310,89 @@ test('WMS PNG 解码失败归为不可重试的 WMS_PNG_DECODE_FAILED，不再�
     const summary = inspectWorkspace(output)
     assert.equal(summary.state, 'incomplete')
     assert.equal(summary.rootChecks.failed, 1)
+  } finally {
+    await mock.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('抓取后的几何落在 WMS 瓦片真实经纬度范围（不再整体偏到南方）', async () => {
+  const mock = await startTestUom()
+  const dir = mkdtempSync(join(tmpdir(), 'uomcap-geo-'))
+  try {
+    const client = new UomClient({ base: mock.base, timeoutMs: 5000 })
+    const session = cachedSession()
+    const output = join(dir, 'geo.uomcap')
+    const result = await crawlToWorkspace({
+      client,
+      session,
+      authFile: null,
+      bbox: oneRootBBox(),
+      output,
+      qps: 200,
+      size: 512,
+      retries: 0,
+    })
+    assert.equal(result.roots, 1)
+    assert.ok(result.cells > 0)
+    const db = openWorkspace(output)
+    try {
+      const bounds = workspaceBounds(db)
+      assert.ok(bounds, '工作文件应有几何边界')
+      const tile = tileToLngLatBBox(9, 417, 209)
+      // 旧实现：rootY=209 被当成等经纬网格块行号，纬度落到约 16.2–16.5°N；正确应在瓦片真实范围内。
+      assert.ok(bounds.minLat >= tile.minLat - 1e-6, `minLat=${bounds.minLat} tileMin=${tile.minLat}`)
+      assert.ok(bounds.maxLat <= tile.maxLat + 1e-6, `maxLat=${bounds.maxLat} tileMax=${tile.maxLat}`)
+      assert.ok(bounds.minLng >= tile.minLng - 1e-6, `minLng=${bounds.minLng} tileMin=${tile.minLng}`)
+      assert.ok(bounds.maxLng <= tile.maxLng + 1e-6, `maxLng=${bounds.maxLng} tileMax=${tile.maxLng}`)
+      assert.ok(bounds.minLat > 30 && bounds.maxLat < 32, `纬度应在约 30–31.4°N，实际 ${bounds.minLat}–${bounds.maxLat}`)
+      // mock 在每张瓦片中央 1/2 填充，边界应位于瓦片中部而非贴边。
+      assert.ok(bounds.minLat > tile.minLat + 0.05)
+      assert.ok(bounds.maxLat < tile.maxLat - 0.05)
+      // 导出预检读到的 manifest bbox 必须同样落在真实纬度，而不是旧版的 16°N 附近。
+      const plan = preflightDronePack(db, { name: 'geo', version: '1', minZoom: 3, maxZoom: 15 })
+      assert.ok(plan.bbox[1] > 30.5 && plan.bbox[3] < 31.5, `导出 bbox 纬度=${plan.bbox[1]}–${plan.bbox[3]}`)
+      const z15 = tileRangeForBBox(
+        { minLng: plan.bbox[0], minLat: plan.bbox[1], maxLng: plan.bbox[2], maxLat: plan.bbox[3] },
+        15,
+      )
+      assert.ok(z15.minY > 13300 && z15.maxY < 13600, `z15 瓦片行应为湖北一带（约 13393–13517），实际 ${z15.minY}–${z15.maxY}`)
+      const meta = db.prepare('SELECT name, value FROM metadata').all() as { name: string; value: string }[]
+      const gridVersion = meta.find((row) => row.name === 'uomcap:grid_version')?.value
+      assert.equal(gridVersion, '2')
+    } finally {
+      db.close()
+    }
+  } finally {
+    await mock.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('旧版抓取工作文件（无网格版本）拒绝续传和导出，必须重新抓取', async () => {
+  const mock = await startTestUom()
+  const dir = mkdtempSync(join(tmpdir(), 'uomcap-outdated-'))
+  try {
+    const client = new UomClient({ base: mock.base, timeoutMs: 5000 })
+    const session = cachedSession()
+    const output = join(dir, 'outdated.uomcap')
+    const bbox = oneRootBBox()
+    await crawlToWorkspace({ client, session, authFile: null, bbox, output, qps: 200, size: 512, retries: 0 })
+    const db = openWorkspace(output)
+    try {
+      // 模拟旧版工作文件：没有 uomcap:grid_version 标记。
+      db.prepare('DELETE FROM metadata WHERE name = ?').run('uomcap:grid_version')
+      assert.throws(
+        () => preflightDronePack(db, { name: 'old', version: '1' }),
+        (error: unknown) => error instanceof AppError && error.code === 'WORKSPACE_GEOMETRY_OUTDATED',
+      )
+    } finally {
+      db.close()
+    }
+    await assert.rejects(
+      () => crawlToWorkspace({ client, session, authFile: null, bbox, output, qps: 200, size: 512, retries: 0, resume: true }),
+      (error: unknown) => error instanceof AppError && error.code === 'RESUME_WORKSPACE_OUTDATED',
+    )
   } finally {
     await mock.close()
     rmSync(dir, { recursive: true, force: true })

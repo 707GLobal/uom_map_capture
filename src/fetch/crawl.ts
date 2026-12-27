@@ -11,12 +11,21 @@ import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { tileRangeForBBox, type LngLatBBox } from '../core/bbox.ts';
-import { vectorizeMaskToRootRects, countCells } from '../core/vectorize.ts';
-import { encodeRootRects } from '../core/geo.ts';
+import {
+  bitmapToRects,
+  GRID_VERSION,
+  GRID_VERSION_METADATA_KEY,
+  paintRects,
+  ROOT_ZOOM,
+  vectorizeMaskToGridRoots,
+  type GridRootPatch,
+} from '../core/vectorize.ts';
+import { decodeRootRects, encodeRootRects } from '../core/geo.ts';
 import { AppError } from '../core/errors.ts';
 import {
   LEASE_HEARTBEAT_MS,
   acquireLease,
+  getGridRoot,
   getMetadata,
   initializeWorkspace,
   listGridRoots,
@@ -203,6 +212,7 @@ export async function crawlToWorkspace(options: CrawlOptions): Promise<CrawlResu
         'uomcap:source': 'uom-wms',
         'uomcap:created': new Date().toISOString(),
         'uomcap:source_zoom': '9',
+        [GRID_VERSION_METADATA_KEY]: GRID_VERSION,
         'uomcap:supertile_size': String(size),
         'uomcap:qps': String(qps),
         'uomcap:retries': String(retries),
@@ -212,16 +222,15 @@ export async function crawlToWorkspace(options: CrawlOptions): Promise<CrawlResu
     }
 
     const checks = new Map(listRootChecks(db).map((check) => [`${check.rootX}/${check.rootY}`, check]));
-    const rootKeys = new Set(roots.map((root) => `${root.x}/${root.y}`));
     done = roots.filter((root) => {
       const status = checks.get(`${root.x}/${root.y}`)?.status;
       return status === 'has_data' || status === 'empty';
     }).length;
     rootsWithData = roots.filter((root) => checks.get(`${root.x}/${root.y}`)?.status === 'has_data').length;
     rootsEmpty = roots.filter((root) => checks.get(`${root.x}/${root.y}`)?.status === 'empty').length;
-    cells = listGridRoots(db)
-      .filter((root) => rootKeys.has(`${root.rootX}/${root.rootY}`))
-      .reduce((sum, root) => sum + root.cellCount, 0);
+    // grid_roots 的坐标是等经纬网格块（一块可接收多个相邻 WMS tile 的几何），
+    // 与 root_checks 的 z9 XYZ tile 坐标不是同一套 y；因此续传时汇总全部已有几何。
+    cells = listGridRoots(db).reduce((sum, root) => sum + root.cellCount, 0);
 
     emit('authorizing', true);
     options.logger?.info('crawl', 'crawl.authorizing', {
@@ -362,17 +371,17 @@ export async function crawlToWorkspace(options: CrawlOptions): Promise<CrawlResu
           },
         });
         if (signal.aborted) throw abortReason(signal, leaseError);
-        const rects = vectorizeMaskToRootRects({ size, mask });
-        const cellCount = rects.length ? countCells(rects) : 0;
+        const patches = vectorizeMaskToGridRoots({ size, mask, z: ROOT_ZOOM, x: root.x, y: root.y });
+        let addedCells = 0;
+        let writtenRects = 0;
         db.exec('BEGIN IMMEDIATE');
         try {
-          if (rects.length) {
-            putGridRoot(db, {
-              rootX: root.x,
-              rootY: root.y,
-              rectangles: encodeRootRects(rects),
-              cellCount,
-            });
+          if (patches.length) {
+            for (const patch of patches) {
+              const added = persistGridRootPatch(db, patch);
+              addedCells += added;
+              writtenRects += patch.rects.length;
+            }
             putRootCheck(db, { rootX: root.x, rootY: root.y }, 'has_data', attemptsThisRoot);
           } else {
             putRootCheck(db, { rootX: root.x, rootY: root.y }, 'empty', attemptsThisRoot);
@@ -390,9 +399,9 @@ export async function crawlToWorkspace(options: CrawlOptions): Promise<CrawlResu
           });
           throw error;
         }
-        if (rects.length) {
+        if (patches.length) {
           rootsWithData += 1;
-          cells += cellCount;
+          cells += addedCells;
         } else {
           rootsEmpty += 1;
         }
@@ -401,9 +410,9 @@ export async function crawlToWorkspace(options: CrawlOptions): Promise<CrawlResu
           jobId,
           rootX: root.x,
           rootY: root.y,
-          outcome: rects.length ? 'has_data' : 'empty',
-          rectangles: rects.length,
-          cells: cellCount,
+          outcome: patches.length ? 'has_data' : 'empty',
+          rectangles: writtenRects,
+          cells: addedCells,
           attempts: attemptsThisRoot,
           elapsedMs: Date.now() - rootStarted,
           done,
@@ -531,6 +540,12 @@ function verifyResumeMetadata(
   if (meta['uomcap:source'] !== 'uom-wms') {
     throw new AppError('RESUME_WORKSPACE_INVALID', '所选工作文件不是 UOM WMS 抓取文件，不能用于续传');
   }
+  if (meta[GRID_VERSION_METADATA_KEY] !== GRID_VERSION) {
+    throw new AppError(
+      'RESUME_WORKSPACE_OUTDATED',
+      '该工作文件由旧版抓取生成，空域位置有偏移、不能续传或导出；请新建任务重新抓取',
+    );
+  }
   const savedBbox = (meta['uomcap:bbox'] ?? '').split(',').map(Number);
   if (savedBbox.length !== 4 || savedBbox.some((value) => !Number.isFinite(value))) {
     throw new AppError('RESUME_WORKSPACE_INVALID', '工作文件缺少可验证的 bbox，无法续传');
@@ -548,6 +563,40 @@ function verifyResumeMetadata(
   if (meta['uomcap:retries'] !== undefined && Number(meta['uomcap:retries']) !== retries) {
     throw new AppError('RESUME_PARAM_MISMATCH', '续传的重试次数与原任务不一致');
   }
+}
+
+/**
+ * 把一个 WMS tile 落在一个等经纬网格块上的几何与已有几何合并（相邻 tile 可能共享网格块），
+ * 返回本次新增的网格格数。调用方负责事务。
+ */
+function persistGridRootPatch(db: DatabaseSync, patch: GridRootPatch): number {
+  const existing = getGridRoot(db, patch.rootX, patch.rootY);
+  if (!existing) {
+    putGridRoot(db, {
+      rootX: patch.rootX,
+      rootY: patch.rootY,
+      rectangles: encodeRootRects(patch.rects),
+      cellCount: patch.cellCount,
+    });
+    return patch.cellCount;
+  }
+  const merged = paintRects(decodeRootRects(existing.rectangles));
+  let added = 0;
+  for (let i = 0; i < patch.bitmap.length; i += 1) {
+    if (patch.bitmap[i] && !merged[i]) {
+      merged[i] = 1;
+      added += 1;
+    }
+  }
+  if (added > 0) {
+    putGridRoot(db, {
+      rootX: patch.rootX,
+      rootY: patch.rootY,
+      rectangles: encodeRootRects(bitmapToRects(merged)),
+      cellCount: existing.cellCount + added,
+    });
+  }
+  return added;
 }
 
 async function fetchWithRetry(args: {

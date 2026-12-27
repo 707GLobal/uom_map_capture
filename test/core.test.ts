@@ -26,7 +26,7 @@ import {
 } from '../src/core/geo.ts';
 import { encodePng, decodePng, alphaMaskFromPng } from '../src/core/png.ts';
 import { ZipWriter } from '../src/core/zip.ts';
-import { vectorizeMaskToRootRects } from '../src/core/vectorize.ts';
+import { bitmapToRects, countCells, vectorizeMaskToGridRoots } from '../src/core/vectorize.ts';
 import { createDemoWorkspace, ringRects } from '../src/core/demo.ts';
 import { openWorkspace, inspectWorkspace } from '../src/core/workspace.ts';
 import { exportDronePack } from '../src/export/drone-pack.ts';
@@ -234,13 +234,63 @@ test('ZIP 结构与路径安全', () => {
   assert.throws(() => zip.add('../evil', Buffer.alloc(1)));
 });
 
-test('mask 矢量化：整块覆盖产生至少一个矩形', () => {
-  const size = 512;
+test('mask 矢量化：整块覆盖按真实经纬度跨多个等经纬网格 root（不再把 z9 tileY 当 grid rootY）', () => {
+  const size = 1024;
   const mask = new Uint8Array(size * size).fill(1);
-  const rects = vectorizeMaskToRootRects({ size, mask });
-  assert.ok(rects.length >= 1);
-  const area = rects.reduce((sum, r) => sum + (r.x1 - r.x0) * (r.y1 - r.y0), 0);
-  assert.ok(area > 512 * 512 * 0.9, `area=${area}`);
+  const patches = vectorizeMaskToGridRoots({ size, mask, z: 9, x: 417, y: 209 });
+  assert.deepEqual(patches.map((p) => p.rootY), [166, 167, 168]);
+  assert.ok(patches.every((p) => p.rootX === 417));
+  const tileBox = tileToLngLatBBox(9, 417, 209);
+  const rows =
+    Math.floor((90 - tileBox.minLat) / LAT_STEP) - Math.floor((90 - tileBox.maxLat) / LAT_STEP) + 1;
+  assert.ok(Math.abs(rows - 879) <= 1, `tile rows=${rows}`);
+  assert.equal(patches.reduce((sum, p) => sum + p.cellCount, 0), rows * 512);
+  for (const patch of patches) {
+    assert.equal(patch.cellCount, countCells(patch.rects));
+    assert.ok(patch.rects.length >= 1);
+  }
+  const top = patches[0];
+  assert.equal(top.rects.length, 1);
+  assert.deepEqual(top.rects[0], { x0: 0, y0: top.rects[0].y0, x1: 512, y1: 512 });
+  const middle = patches[1];
+  assert.deepEqual(middle.rects, [{ x0: 0, y0: 0, x1: 512, y1: 512 }]);
+});
+
+test('mask 矢量化：单像素落到其真实 WGS 经纬度所在的等经纬格', () => {
+  const size = 512;
+  const z = 9;
+  const tileX = 417;
+  const tileY = 209;
+  const px = 250;
+  const py = 300;
+  const mask = new Uint8Array(size * size);
+  mask[py * size + px] = 1;
+  const patches = vectorizeMaskToGridRoots({ size, mask, z, x: tileX, y: tileY });
+  assert.equal(patches.length, 1);
+  const totalPx = size * 2 ** z;
+  const lng = ((tileX * size + px + 0.5) / totalPx) * 360 - 180;
+  const lat =
+    (Math.atan(Math.sinh(Math.PI * (1 - (2 * (tileY * size + py + 0.5)) / totalPx))) * 180) / Math.PI;
+  const gridX = Math.floor((lng + 180) / GRID_STEP);
+  const gridY = Math.floor((90 - lat) / LAT_STEP);
+  const rootX = Math.floor(gridX / 512);
+  const rootY = Math.floor(gridY / 512);
+  const localX = gridX - rootX * 512;
+  const localY = gridY - rootY * 512;
+  const patch = patches[0];
+  assert.equal(patch.rootX, rootX);
+  assert.equal(patch.rootY, rootY);
+  assert.ok(rootY !== tileY, '网格根行号应与 z9 tile 行号不同');
+  const bitmap = new Uint8Array(512 * 512);
+  for (const rect of patch.rects) {
+    for (let y = rect.y0; y < rect.y1; y += 1) {
+      for (let x = rect.x0; x < rect.x1; x += 1) bitmap[y * 512 + x] = 1;
+    }
+  }
+  assert.equal(bitmap[localY * 512 + localX], 1);
+  assert.equal(patch.cellCount, bitmap.reduce((sum, value) => sum + value, 0));
+  const roundTrip = bitmapToRects(bitmap);
+  assert.equal(countCells(roundTrip), patch.cellCount);
 });
 
 test('demo 工作文件 → drone-pack / mbtiles 导出', () => {
